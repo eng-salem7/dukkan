@@ -206,6 +206,41 @@ void main() {
     expect(fetcherCalled, isFalse);
   });
 
+  test('تطبيع الباركود: فراغات داخلية وأرقام مشرقية تُزال/تُحوَّل', () {
+    expect(normalizeBarcode(' 6223 001234567 '), '6223001234567');
+    expect(normalizeBarcode('٦٢٢٣٠٠١٢٣٤٥٦٧'), '6223001234567');
+    expect(normalizeBarcode('٦٢٢٣ ٠٠١٢٣٤٥٦٧'), '6223001234567');
+    expect(normalizeBarcode('   '), isEmpty);
+  });
+
+  test('باركود محفوظ بفراغات أو بأرقام مشرقية يُعثَر عليه بالكود اللاتيني',
+      () async {
+    await repo.addProduct(sampleProduct(barcode: '6223 001234567'));
+    await repo.addProduct(
+      Product(
+        id: 'prod-2',
+        categoryId: '',
+        name: 'سكر',
+        priceYer: 800,
+        barcode: '٦٢٢٣٠٠٧٦٥٤٣٢١',
+        stock: 10,
+      ),
+    );
+    final service = BarcodeLookupService(
+      productsRepository: repo,
+      fetcher: fakeOffNotFound,
+    );
+    final spaced = await service.lookup('6223001234567');
+    expect(spaced.isFoundLocal, isTrue);
+    expect(spaced.product?.name, 'أرز بسمتي');
+    final eastern = await service.lookup('6223007654321');
+    expect(eastern.isFoundLocal, isTrue);
+    expect(eastern.product?.name, 'سكر');
+    // والبحث المباشر في المستودع يطبّق التطبيع على الطرفين.
+    expect(repo.findByBarcode('6223 001234567')?.name, 'أرز بسمتي');
+    expect(repo.findByBarcode('٦٢٢٣٠٠١٢٣٤٥٦٧')?.name, 'أرز بسمتي');
+  });
+
   test('كتالوج الباركود: مع باركود وبلا باركود', () async {
     await repo.addProduct(sampleProduct());
     await repo.addProduct(

@@ -1,9 +1,16 @@
 // مستودع المنتجات والتصنيفات — عمليات CRUD والبحث وتنبيه نقص المخزون.
 // يقرأ ويكتب في Hive محلياً، ويسجّل كل كتابة في طابور المزامنة.
 
+import '../../core/formatting.dart';
 import '../../core/local_store.dart';
 import '../../core/models.dart';
 import '../../core/sync_service.dart';
+
+/// مرآة لـ normalizeBarcode (barcode_lookup.dart): إزالة كل
+/// الفراغات وتحويل الأرقام المشرقية إلى لاتينية. تُحفَظ هنا
+/// لتجنّب دورة استيراد مع barcode_lookup.dart.
+String _normalizeBarcode(String raw) =>
+    toLatinDigits(raw).replaceAll(RegExp(r'\s+'), '');
 
 class ProductsRepository {
   ProductsRepository({LocalStore? store, SyncService? sync})
@@ -51,13 +58,20 @@ class ProductsRepository {
   /// بحث بالباركود بمطابقة تامة مع حقل `barcode` فقط
   /// (بلا مطابقة جزئية — باركود مختلف ولو بحرف واحد منتج آخر).
   /// الفعّالة فقط افتراضياً: منتج معطّل لا يُباع في نقطة البيع.
+  /// يُطبَّق تطبيع الباركود على الطرفين (الكود المطلوب والباركود
+  /// المحفوظ): فباركود محفوظ بفراغات أو بأرقام مشرقية كان
+  /// لا يُطابَق أبداً لأن التطبيع كان يُطبَّق على الكود
+  /// المطلوب فقط. التطبيع هنا مرآة لـ normalizeBarcode في
+  /// barcode_lookup.dart (نفس القاعدة حرفياً) بدل استيراده،
+  /// لأن ذلك الملف يستورد هذا المستودع — فالاستيراد المباشر
+  /// يصنع دورة استيراد.
   Product? findByBarcode(String barcode, {bool activeOnly = true}) {
-    final code = barcode.trim();
+    final code = _normalizeBarcode(barcode);
     if (code.isEmpty) {
       return null;
     }
     for (final product in listProducts(activeOnly: activeOnly)) {
-      if (product.barcode == code) {
+      if (_normalizeBarcode(product.barcode) == code) {
         return product;
       }
     }

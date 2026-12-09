@@ -158,9 +158,10 @@ void main() {
     expect(find.text('التقارير'), findsWidgets);
     expect(find.text('الباركود'), findsWidgets);
     expect(find.text('الطلبات'), findsWidgets);
-    expect(find.textContaining('owner@dukkan.ye'), findsOneWidget);
-    // بلا ربط Supabase تظهر رسالة الحالة ولا يتعطل التطبيق.
-    expect(find.textContaining('لم يُربط Supabase بعد'), findsOneWidget);
+    // الإيميل وشريط حالة Supabase مخفيان من الواجهة بأمر
+    // المستخدم — فلا يظهر أيٌّ منهما بعد إنشاء الحساب.
+    expect(find.textContaining('owner@dukkan.ye'), findsNothing);
+    expect(find.textContaining('لم يُربط Supabase بعد'), findsNothing);
   });
 
   testWidgets('تبويب المنتجات يعرض حالة فارغة وزر بحث', (tester) async {

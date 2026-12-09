@@ -102,7 +102,7 @@ class _BarcodeCatalogScreenState extends State<BarcodeCatalogScreen> {
     if (saved != true) {
       return;
     }
-    final code = controller.text.trim();
+    final code = normalizeBarcode(controller.text);
     if (code.isNotEmpty) {
       final clash = _repo.findByBarcode(code, activeOnly: false);
       if (clash != null && clash.id != product.id) {
@@ -248,7 +248,7 @@ class _BarcodeCatalogScreenState extends State<BarcodeCatalogScreen> {
     if (saved != true) {
       return;
     }
-    final code = barcodeController.text.trim();
+    final code = normalizeBarcode(barcodeController.text);
     if (code.isEmpty) {
       _showMessage('أدخل الباركود أولاً');
       return;

@@ -107,6 +107,23 @@ void main() {
       expect(PriceCheckService.isAvailable(result.product!), isTrue);
     });
 
+    test('باركود محفوظ بفراغات/أرقام مشرقية يُعثَر عليه بالمسح اللاتيني',
+        () async {
+      await repo.addProduct(sampleProduct(barcode: '6223 001234567'));
+      final result = await service().check('6223001234567');
+      expect(result.isFoundLocal, isTrue);
+      expect(result.product!.name, 'أرز بسمتي');
+      expect(result.product!.priceYer, 1200);
+    });
+
+    test('مسح بفراغات/أرقام مشرقية يجد منتجاً محفوظاً بباركود نظيف',
+        () async {
+      await repo.addProduct(sampleProduct());
+      final result = await service().check(' ٦٢٢٣ ٠٠١٢٣٤٥٦٧ ');
+      expect(result.isFoundLocal, isTrue);
+      expect(result.product!.name, 'أرز بسمتي');
+    });
+
     test('باركود من دكان آخر لا يظهر (ولا سعره)', () async {
       await repo.addProduct(
         sampleProduct(
@@ -287,6 +304,33 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('سلتك'), findsOneWidget);
       expect(find.textContaining('أُضيف إلى سلتك'), findsOneWidget);
+    });
+
+    testWidgets('مسح بفراغات وأرقام مشرقية يجد المنتج ويعرض سعره',
+        (tester) async {
+      await runReal(
+        tester,
+        () async => repo.addProduct(
+          sampleProduct(barcode: '6223 001234567'),
+        ),
+      );
+      await pumpCustomerHome(
+        tester,
+        // ماسح محقون يعيد الكود بفراغات وأرقام مشرقية
+        // كما قد يصل من ماسح حقيقي أو إدخال يدوي.
+        scanBarcode: () async => ' ٦٢٢٣ ٠٠١٢٣٤٥٦٧ ',
+      );
+      await runPriceCheck(tester);
+      expect(inResultDialog(find.text('أرز بسمتي')), findsOneWidget);
+      expect(
+        inResultDialog(find.textContaining('١٬٢٠٠')),
+        findsOneWidget,
+      );
+      expect(
+        inResultDialog(find.textContaining('متوفر')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('price-check-add')), findsOneWidget);
     });
 
     testWidgets('فحص باركود من دكان آخر: غير متوفر في دكانك بلا سعر ولا اسم',

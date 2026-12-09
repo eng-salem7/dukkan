@@ -12,6 +12,7 @@ import '../../core/shop_context.dart';
 import '../../core/shop_service.dart';
 import 'auth_gate.dart';
 import 'reset_password_screen.dart';
+import 'shop_qr_code.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -314,6 +315,19 @@ class _LoginScreenState extends State<LoginScreen> {
                         : 'ستستطيع الدخول بعد أن يوافق سالم على طلبك.',
                     textAlign: TextAlign.center,
                   ),
+                  // رمز QR للرمز: يعرضه المالك لزبائنه (أو يصوّره
+                  // ويطبعه) فيمسحونه فيدخلون دكانه بلا إدخال يدوي.
+                  if (_requestedShopCode != null &&
+                      _requestedShopCode!.isNotEmpty) ...[
+                    const SizedBox(height: 20),
+                    ShopQrCode(code: _requestedShopCode!, size: 180),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'أعرض هذا الرمز لزبائنك ليمسحوه ويدخلوا '
+                      'دكانك مباشرة.',
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
                   if (_error != null) ...[
                     const SizedBox(height: 12),
                     Text(

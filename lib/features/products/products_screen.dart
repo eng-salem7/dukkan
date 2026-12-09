@@ -21,6 +21,7 @@ import '../../core/theme.dart';
 import '../../core/product_image_store.dart';
 import '../../core/product_image_sync.dart';
 import '../../core/sync_service.dart';
+import '../barcode/barcode_lookup.dart';
 import '../barcode/barcode_scanner_screen.dart';
 import 'product_image.dart';
 import 'products_repository.dart';
@@ -458,7 +459,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                   categoryId: categoryId,
                   name: name,
                   priceYer: price,
-                  barcode: barcodeController.text.trim(),
+                  barcode: normalizeBarcode(barcodeController.text),
                   unit: unit,
                   stock: stock,
                   lowStockThreshold: threshold,

@@ -36,6 +36,15 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
     }
+
+    // فحص lint للإصدار معطّل محلياً: lint المضمّن في AGP 9.3.1
+    // يتعطل نفسه (NoSuchMethodError: List.removeLast) أثناء تحليل
+    // ملف ExifDataCopier.java داخل إضافة image_picker_android —
+    // عطل في أداة lint نفسها على JDK 17 وليس في كود التطبيق،
+    // فيمنع بناء الإصدار كاملاً. لا يغيّر هذا أي سلوك للتطبيق.
+    lint {
+        checkReleaseBuilds = false
+    }
 }
 
 kotlin {

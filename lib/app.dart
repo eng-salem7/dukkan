@@ -3,7 +3,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'core/auth_service.dart';
 import 'core/formatting.dart';
-import 'core/supabase_config.dart';
 import 'core/theme.dart';
 import 'features/admin/shop_requests_screen.dart';
 import 'features/auth/auth_gate.dart';
@@ -157,7 +156,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final user = AuthService.instance.user;
     final pages = _pages;
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -165,18 +163,8 @@ class _HomeScreenState extends State<HomeScreen> {
         appBar: AppBar(
           title: Text('دكان — ${_titles[_index]}'),
           actions: [
-            if (user != null)
-              Center(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  child: Text(
-                    user.email,
-                    style: const TextStyle(
-                      fontSize: AppTextSizes.labelSmall,
-                    ),
-                  ),
-                ),
-              ),
+            // الإيميل مخفي من الواجهة بأمر المستخدم؛ يبقى تسجيل
+            // الدخول بالإيميل يعمل كما هو، ويبقى زر الخروج فقط.
             IconButton(
               icon: const Icon(Icons.logout),
               tooltip: 'تسجيل الخروج',
@@ -184,38 +172,9 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ],
         ),
-        body: Column(
-          children: [
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              color: SupabaseConfig.isConfigured
-                  ? AppColors.sageSoft
-                  : AppColors.goldSoft,
-              child: Row(
-                children: [
-                  Icon(
-                    SupabaseConfig.isConfigured
-                        ? Icons.cloud_done
-                        : Icons.cloud_off,
-                    size: 18,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      SupabaseConfig.statusMessage,
-                      style: const TextStyle(
-                        fontSize: AppTextSizes.bodySmall,
-                        color: AppColors.muted,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Expanded(child: pages[_index]),
-          ],
-        ),
+        // شريط حالة Supabase مخفي من الواجهة بأمر المستخدم؛
+        // المزامنة وتهيئة Supabase تعملان كما هما في الخلفية.
+        body: pages[_index],
         bottomNavigationBar: BottomNavigationBar(
           currentIndex: _index,
           type: BottomNavigationBarType.fixed,

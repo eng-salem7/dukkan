@@ -8,12 +8,18 @@
 
 import 'package:flutter/material.dart';
 import '../../core/shop_context.dart';
+import '../barcode/barcode_scanner_screen.dart';
+import 'shop_code_barcode.dart';
 
 class ShopCodeScreen extends StatefulWidget {
-  const ShopCodeScreen({super.key, this.checker});
+  const ShopCodeScreen({super.key, this.checker, this.scanQrCode});
 
   /// فاحص رمز قابل للحقن (للاختبارات)؛ الافتراضي من سياق الدكان.
   final ShopCodeChecker? checker;
+
+  /// ماسح رمز QR قابل للحقن (للاختبارات)؛ يعيد النص الممسوح
+  /// أو null عند الإلغاء. الافتراضي يفتح شاشة الماسح بالكاميرا.
+  final Future<String?> Function()? scanQrCode;
 
   @override
   State<ShopCodeScreen> createState() => _ShopCodeScreenState();
@@ -99,6 +105,44 @@ class _ShopCodeScreenState extends State<ShopCodeScreen> {
     }
   }
 
+  /// مسح رمز QR للدكان: يفتح الماسح بالكاميرا (أو الماسح
+  /// المحقون في الاختبارات)، ويستخرج رمز الدكان من النص
+  /// الممسوح فيملأ به الحقل ويرسله تلقائياً — أبسط من إدخاله
+  /// يدوياً. قيمة بلا رمز دكان صالح (مثلاً باركود منتج) تُظهر
+  /// خطأً واضحاً ويبقى الإدخال اليدوي بديلاً.
+  Future<void> _scanQrCode() async {
+    if (_busy) return;
+    final raw = widget.scanQrCode != null
+        ? await widget.scanQrCode!()
+        : await Navigator.push<String>(
+            context,
+            MaterialPageRoute(
+              builder: (_) => const BarcodeScannerScreen(
+                title: 'مسح رمز QR للدكان',
+                hint: 'وجّه الكاميرا نحو رمز QR الخاص بالدكان',
+              ),
+            ),
+          );
+    if (!mounted) return;
+    // إلغاء المسح (رجوع بلا قراءة) لا يغيّر شيئاً ولا يُظهر خطأً.
+    if (raw == null) return;
+    final code = extractShopCodeFromScan(raw);
+    if (code == null) {
+      setState(() {
+        _error =
+            'هذا ليس رمز QR لدكان — امسح رمز QR الخاص بالدكان (DK-0001)';
+        _message = null;
+      });
+      return;
+    }
+    _codeController.text = code;
+    setState(() {
+      _error = null;
+      _message = null;
+    });
+    await _submit();
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -125,7 +169,8 @@ class _ShopCodeScreenState extends State<ShopCodeScreen> {
                   const Text(
                     'أدخل رمز الدكان الذي تطلب منه (يعطيك إياه صاحب '
                     'الدكان) لتصفح منتجاته وتطلب منها — كل دكان له '
-                    'رمزه الخاص.',
+                    'رمزه الخاص. أو امسح رمز QR الخاص بالدكان '
+                    'فيُملأ الرمز تلقائياً.',
                     textAlign: TextAlign.center,
                   ),
                   const SizedBox(height: 20),
@@ -138,6 +183,13 @@ class _ShopCodeScreenState extends State<ShopCodeScreen> {
                       border: OutlineInputBorder(),
                     ),
                     onSubmitted: (_) => _submit(),
+                  ),
+                  const SizedBox(height: 12),
+                  FilledButton.tonalIcon(
+                    key: const Key('shop-code-scan-qr'),
+                    onPressed: _busy ? null : _scanQrCode,
+                    icon: const Icon(Icons.qr_code_scanner),
+                    label: const Text('مسح رمز QR للدكان'),
                   ),
                   if (_error != null) ...[
                     const SizedBox(height: 12),

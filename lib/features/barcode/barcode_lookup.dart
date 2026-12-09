@@ -18,9 +18,12 @@ class BarcodeOfflineException implements Exception {
   final String message;
 }
 
-/// يوحّد الباركود قبل المطابقة: إزالة الفراغات وتحويل
-/// الأرقام المشرقية إلى لاتينية (قد يُدخَل يدوياً بأي منهما).
-String normalizeBarcode(String raw) => toLatinDigits(raw.trim());
+/// يوحّد الباركود قبل المطابقة: إزالة كل الفراغات (خارجية
+/// وداخلية — فباركود محفوظ مثل «6223 001234567» يجب أن يطابق
+/// المسح «6223001234567») وتحويل الأرقام المشرقية إلى لاتينية
+/// (قد يُدخَل يدوياً بأي منهما).
+String normalizeBarcode(String raw) =>
+    toLatinDigits(raw).replaceAll(RegExp(r'\s+'), '');
 
 /// يستخرج اسم المنتج من استجابة Open Food Facts
 /// (GET ‎/api/v2/product/CODE.json‎ حيث CODE هو الباركود) أو null إن لم يوجد اسم.

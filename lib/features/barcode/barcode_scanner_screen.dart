@@ -6,9 +6,17 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import '../../core/theme.dart';
+import 'barcode_lookup.dart';
 
 class BarcodeScannerScreen extends StatefulWidget {
-  const BarcodeScannerScreen({super.key});
+  const BarcodeScannerScreen({super.key, this.title, this.hint});
+
+  /// عنوان الشاشة؛ الافتراضي «مسح باركود» (نقطة البيع والكتالوج
+  /// وفحص السعر). شاشة رمز الدكان تمرّر عنواناً خاصاً برمز QR.
+  final String? title;
+
+  /// التلميح أسفل إطار المسح؛ الافتراضي توجيه نحو باركود المنتج.
+  final String? hint;
 
   @override
   State<BarcodeScannerScreen> createState() => _BarcodeScannerScreenState();
@@ -25,6 +33,20 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
     super.initState();
     _controller = MobileScannerController(
       detectionSpeed: DetectionSpeed.noDuplicates,
+      // صيغ باركود المنتجات صراحةً بدل الاعتماد على الافتراضي:
+      // باركودات البقالة EAN-13/EAN-8 وUPC، مع Code128/Code39
+      // للباركودات المطبوعة محلياً، وQR لرمز الدكان (شاشة رمز
+      // الدكان تمسح رمز QR لا باركود منتج). بلا هذا التحديد قد
+      // يتجاهل الماسح صيغةً لا يتوقعها فيفوّت القراءة.
+      formats: const [
+        BarcodeFormat.ean13,
+        BarcodeFormat.ean8,
+        BarcodeFormat.upcA,
+        BarcodeFormat.upcE,
+        BarcodeFormat.code128,
+        BarcodeFormat.code39,
+        BarcodeFormat.qrCode,
+      ],
     );
   }
 
@@ -36,8 +58,10 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
   }
 
   /// أول قراءة صالحة: أوقف الكاميرا وأعد الباركود إلى نقطة البيع.
+  /// يُوحَّد الكود قبل إعادته (فراغات/أرقام مشرقية) ليطابق
+  /// المحفوظ دائماً.
   Future<void> _accept(String? rawValue) async {
-    final code = rawValue?.trim() ?? '';
+    final code = normalizeBarcode(rawValue ?? '');
     if (_handled || code.isEmpty) {
       return;
     }
@@ -49,7 +73,7 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
   }
 
   void _submitManual() {
-    final code = _manualController.text.trim();
+    final code = normalizeBarcode(_manualController.text);
     if (code.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('أدخل الباركود أولاً')),
@@ -70,7 +94,7 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('مسح باركود'),
+        title: Text(widget.title ?? 'مسح باركود'),
         actions: [
           IconButton(
             icon: Icon(_torchOn ? Icons.flash_on : Icons.flash_off),
@@ -94,9 +118,15 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
                   controller: _controller,
                   onDetect: (capture) {
                     for (final barcode in capture.barcodes) {
-                      if (barcode.rawValue != null &&
-                          barcode.rawValue!.trim().isNotEmpty) {
-                        _accept(barcode.rawValue);
+                      // rawValue قد يكون فارغاً في بعض الصيغ
+                      // فيُجرَّب displayValue كبديل قبل تفويت القراءة.
+                      final raw = barcode.rawValue;
+                      final value =
+                          (raw != null && raw.trim().isNotEmpty)
+                              ? raw
+                              : barcode.displayValue;
+                      if (value != null && value.trim().isNotEmpty) {
+                        _accept(value);
                         break;
                       }
                     }
@@ -141,11 +171,14 @@ class _BarcodeScannerScreenState extends State<BarcodeScannerScreen> {
                     ),
                   ),
                 ),
-                const Positioned(
+                Positioned(
                   bottom: 16,
                   child: Text(
-                    'وجّه الكاميرا نحو باركود المنتج',
-                    style: TextStyle(color: Colors.white, fontSize: 16),
+                    widget.hint ?? 'وجّه الكاميرا نحو باركود المنتج',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 16,
+                    ),
                   ),
                 ),
               ],

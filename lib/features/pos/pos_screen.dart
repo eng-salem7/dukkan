@@ -230,7 +230,7 @@ class _PosScreenState extends State<PosScreen> {
       categoryId: categoryId,
       name: productName,
       priceYer: price,
-      barcode: barcode,
+      barcode: normalizeBarcode(barcode),
       stock: stock,
     );
     await _productsRepo.addProduct(product);
@@ -429,22 +429,50 @@ class _PosScreenState extends State<PosScreen> {
     return SingleChildScrollView(
       child: Column(
         children: [
-          // ترويسة الدور: نقطة البيع للزبون الحاضر في الدكان فقط،
-          // والطلبات الواردة من جوالات الزبائن في تبويب «الطلبات».
+          // ترويسة احترافية: بطاقة بتدرج أخضر عميق وعنوان أبيض.
           Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(AppSpacing.md),
-            color: AppColors.goldSoft,
+            margin: const EdgeInsets.fromLTRB(
+              AppSpacing.md,
+              AppSpacing.md,
+              AppSpacing.md,
+              AppSpacing.sm,
+            ),
+            padding: const EdgeInsets.all(AppSpacing.lg),
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                colors: [AppColors.deepGreen, AppColors.midGreen],
+                begin: Alignment.topRight,
+                end: Alignment.bottomLeft,
+              ),
+              borderRadius: BorderRadius.circular(16),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x220B3D2E),
+                  blurRadius: 12,
+                  offset: Offset(0, 4),
+                ),
+              ],
+            ),
             child: const Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  'بيع داخل الدكان — للزبون الحاضر',
-                  style: TextStyle(
-                    fontSize: AppTextSizes.titleSmall,
-                    fontWeight: FontWeight.w600,
-                    color: AppColors.deepGreen,
-                  ),
+                Row(
+                  children: [
+                    Icon(
+                      Icons.point_of_sale,
+                      color: AppColors.cream,
+                      size: 22,
+                    ),
+                    SizedBox(width: AppSpacing.sm),
+                    Text(
+                      'بيع داخل الدكان — للزبون الحاضر',
+                      style: TextStyle(
+                        fontSize: AppTextSizes.titleSmall,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.cream,
+                      ),
+                    ),
+                  ],
                 ),
                 SizedBox(height: AppSpacing.xs),
                 Text(
@@ -452,77 +480,227 @@ class _PosScreenState extends State<PosScreen> {
                   'الواردة من جوالات الزبائن فتجدها في تبويب «الطلبات».',
                   style: TextStyle(
                     fontSize: AppTextSizes.bodySmall,
-                    color: AppColors.muted,
+                    color: Color(0xD9FAF7F0),
                   ),
                 ),
               ],
             ),
           ),
           Padding(
-            padding: const EdgeInsets.all(AppSpacing.md),
+            padding: const EdgeInsets.symmetric(
+              horizontal: AppSpacing.md,
+              vertical: AppSpacing.sm,
+            ),
             child: Row(
               children: [
                 Expanded(
                   child: TextField(
                     controller: _searchController,
-                    decoration: const InputDecoration(
+                    decoration: InputDecoration(
                       labelText: 'بحث عن منتج بالاسم أو الباركود',
-                      prefixIcon: Icon(Icons.search),
-                      border: OutlineInputBorder(),
+                      prefixIcon: const Icon(Icons.search),
+                      filled: true,
+                      fillColor: AppColors.surface,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.md,
+                        vertical: AppSpacing.sm,
+                      ),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: const BorderSide(color: AppColors.line),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: const BorderSide(color: AppColors.line),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: const BorderSide(
+                          color: AppColors.deepGreen,
+                          width: 1.5,
+                        ),
+                      ),
                     ),
                     onChanged: (value) => setState(() => _query = value),
                   ),
                 ),
                 const SizedBox(width: AppSpacing.sm),
-                FilledButton.icon(
-                  onPressed: _scanBarcode,
-                  icon: const Icon(Icons.qr_code_scanner),
-                  label: const Text('مسح باركود'),
+                SizedBox(
+                  height: 52,
+                  child: FilledButton.icon(
+                    onPressed: _scanBarcode,
+                    icon: const Icon(Icons.qr_code_scanner),
+                    label: const Text('مسح باركود'),
+                    style: FilledButton.styleFrom(
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                  ),
                 ),
               ],
             ),
           ),
         SizedBox(
-          height: 140,
+          height: 268,
           child: products.isEmpty
               ? const Center(child: Text('لا توجد منتجات مطابقة'))
               : ListView.builder(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.md,
+                  ),
                   itemCount: products.length,
                   itemBuilder: (context, index) {
                     final product = products[index];
                     final inCart = _cart.lineFor(product.id);
-                    return ListTile(
-                      leading: ProductImageThumbnail(
-                        imagePath: product.imagePath,
+                    final outOfStock = product.stock <= 0;
+                    return Card(
+                      margin: const EdgeInsets.symmetric(
+                        vertical: AppSpacing.xs,
                       ),
-                      title: Text(product.name),
-                      subtitle: Text(
-                        '${formatYer(product.priceYer)} • متوفر: '
-                        '${formatQty(product.stock, product.unit)}',
+                      elevation: 1,
+                      color: AppColors.surface,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        side: const BorderSide(color: AppColors.line),
                       ),
-                      trailing: inCart == null
-                          ? IconButton(
-                              icon: const Icon(Icons.add_shopping_cart),
-                              tooltip: 'أضف إلى السلة',
-                              onPressed: () => _addToCart(product),
-                            )
-                          : Text(
-                              'في السلة: ${formatQty(inCart.qty, product.unit)}',
+                      child: ListTile(
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: AppSpacing.sm,
+                          vertical: AppSpacing.xs,
+                        ),
+                        leading: ProductImageThumbnail(
+                          imagePath: product.imagePath,
+                          size: 56,
+                        ),
+                        title: Text(
+                          product.name,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: AppTextSizes.titleSmall,
+                            color: AppColors.ink,
+                          ),
+                        ),
+                        subtitle: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              formatYer(product.priceYer),
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w700,
+                                fontSize: AppTextSizes.bodyMedium,
+                                color: AppColors.deepGreen,
+                              ),
                             ),
-                      onTap: () => _addToCart(product),
+                            const SizedBox(height: 2),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: outOfStock
+                                    ? AppColors.dangerSoft
+                                    : AppColors.sageSoft,
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Text(
+                                outOfStock
+                                    ? 'نافد'
+                                    : 'متوفر: ${formatQty(product.stock, product.unit)}',
+                                style: TextStyle(
+                                  fontSize: AppTextSizes.labelSmall,
+                                  color: outOfStock
+                                      ? AppColors.danger
+                                      : AppColors.midGreen,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        trailing: inCart == null
+                            ? FilledButton.tonalIcon(
+                                onPressed: () => _addToCart(product),
+                                icon: const Icon(Icons.add, size: 18),
+                                label: const Text('أضف'),
+                                style: FilledButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 4,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                ),
+                              )
+                            : Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: AppColors.goldSoft,
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Text(
+                                  'في السلة: ${formatQty(inCart.qty, product.unit)}',
+                                  style: const TextStyle(
+                                    fontSize: AppTextSizes.labelSmall,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppColors.deepGreen,
+                                  ),
+                                ),
+                              ),
+                        onTap: () => _addToCart(product),
+                      ),
                     );
                   },
                 ),
         ),
         const Divider(),
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
+          padding: const EdgeInsets.fromLTRB(
+            AppSpacing.md,
+            AppSpacing.sm,
+            AppSpacing.md,
+            AppSpacing.xs,
+          ),
           child: Row(
             children: [
+              const Icon(
+                Icons.shopping_cart_outlined,
+                color: AppColors.deepGreen,
+              ),
+              const SizedBox(width: AppSpacing.sm),
               const Text(
                 'السلة',
-                style: TextStyle(fontSize: AppTextSizes.titleMedium),
+                style: TextStyle(
+                  fontSize: AppTextSizes.titleMedium,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.ink,
+                ),
               ),
+              if (_cart.lines.isNotEmpty) ...[
+                const SizedBox(width: AppSpacing.sm),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.deepGreen,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    formatCount(_cart.lines.length),
+                    style: const TextStyle(
+                      fontSize: AppTextSizes.labelSmall,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.cream,
+                    ),
+                  ),
+                ),
+              ],
               const Spacer(),
               TextButton.icon(
                 key: const Key('pos-clear-cart'),
@@ -538,57 +716,108 @@ class _PosScreenState extends State<PosScreen> {
         SizedBox(
           height: 220,
           child: _cart.isEmpty
-              ? const Center(child: Text('السلة فارغة — أضف منتجات من الأعلى'))
+              ? const Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.shopping_cart_outlined,
+                        size: 48,
+                        color: AppColors.muted,
+                      ),
+                      SizedBox(height: AppSpacing.sm),
+                      Text(
+                        'السلة فارغة — أضف منتجات من الأعلى',
+                        style: TextStyle(color: AppColors.muted),
+                      ),
+                    ],
+                  ),
+                )
               : ListView.builder(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.md,
+                  ),
                   itemCount: _cart.lines.length,
                   itemBuilder: (context, index) {
                     final line = _cart.lines[index];
-                    return ListTile(
-                      title: Text(line.product.name),
-                      subtitle: Text(formatYer(line.lineTotal)),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IconButton(
-                            icon: const Icon(Icons.remove),
-                            onPressed: () {
-                              final result = _cart.setQty(
-                                line.product.id,
-                                line.qty - 1,
-                              );
-                              if (!result.isOk) {
-                                _showMessage(result.error!);
-                              }
-                              setState(() {});
-                            },
+                    return Card(
+                      margin: const EdgeInsets.symmetric(
+                        vertical: AppSpacing.xs,
+                      ),
+                      elevation: 1,
+                      color: AppColors.surface,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        side: const BorderSide(color: AppColors.line),
+                      ),
+                      child: ListTile(
+                        title: Text(
+                          line.product.name,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w600,
                           ),
-                          Text(formatQty(line.qty, line.product.unit)),
-                          IconButton(
-                            icon: const Icon(Icons.add),
-                            onPressed: () {
-                              final result = _cart.add(line.product);
-                              if (!result.isOk) {
-                                _showMessage(result.error!);
-                              }
-                              setState(() {});
-                            },
+                        ),
+                        subtitle: Text(
+                          formatYer(line.lineTotal),
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.deepGreen,
                           ),
-                          IconButton(
-                            icon: const Icon(Icons.delete),
-                            onPressed: () => setState(
-                              () => _cart.remove(line.product.id),
+                        ),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              icon: const Icon(Icons.remove),
+                              onPressed: () {
+                                final result = _cart.setQty(
+                                  line.product.id,
+                                  line.qty - 1,
+                                );
+                                if (!result.isOk) {
+                                  _showMessage(result.error!);
+                                }
+                                setState(() {});
+                              },
                             ),
-                          ),
-                        ],
+                            Text(formatQty(line.qty, line.product.unit)),
+                            IconButton(
+                              icon: const Icon(Icons.add),
+                              onPressed: () {
+                                final result = _cart.add(line.product);
+                                if (!result.isOk) {
+                                  _showMessage(result.error!);
+                                }
+                                setState(() {});
+                              },
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.delete),
+                              onPressed: () => setState(
+                                () => _cart.remove(line.product.id),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     );
                   },
                 ),
         ),
         Container(
-          padding: const EdgeInsets.all(AppSpacing.md),
+          margin: const EdgeInsets.all(AppSpacing.md),
+          padding: const EdgeInsets.all(AppSpacing.lg),
           decoration: BoxDecoration(
-            color: AppColors.surfaceWarm,
+            color: AppColors.surface,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: AppColors.line),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x140B3D2E),
+                blurRadius: 12,
+                offset: Offset(0, 4),
+              ),
+            ],
           ),
           child: Column(
             children: [
@@ -596,21 +825,31 @@ class _PosScreenState extends State<PosScreen> {
                 children: [
                   Text(
                     'الإجمالي: ${formatYer(_cart.total)}',
-                    style: Theme.of(context).textTheme.titleMedium,
+                    style: const TextStyle(
+                      fontSize: AppTextSizes.titleMedium,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.deepGreen,
+                    ),
                   ),
                 ],
               ),
-              const SizedBox(height: AppSpacing.sm),
+              const SizedBox(height: AppSpacing.md),
               // زر دفع واحد بارز للبيع الكاش — يخصم المخزون
               // ويفتح الإيصال فوراً؛ بلا حقول زبون في الطريق.
               SizedBox(
                 width: double.infinity,
+                height: 52,
                 child: FilledButton.icon(
                   key: const Key('pos-pay-cash'),
                   onPressed:
                       _cart.isEmpty ? null : () => _checkout(SaleType.cash),
                   icon: const Icon(Icons.payments),
                   label: const Text('دفع كاش وإصدار الإيصال'),
+                  style: FilledButton.styleFrom(
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
                 ),
               ),
               // البيع الآجل استثناء لا قاعدة: مطوي، ويُفتح فقط
@@ -670,11 +909,17 @@ class _PosScreenState extends State<PosScreen> {
                 const SizedBox(height: AppSpacing.sm),
                 SizedBox(
                   width: double.infinity,
+                  height: 52,
                   child: FilledButton.tonal(
                     key: const Key('pos-pay-credit'),
                     onPressed: _cart.isEmpty
                         ? null
                         : () => _checkout(SaleType.credit),
+                    style: FilledButton.styleFrom(
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
                     child: const Text('تأكيد البيع الآجل'),
                   ),
                 ),

@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- واجهة أيقونة دكان التكيفية (المقدمة): واجهة متجر مبسطة
+     باللون الكريمي على خلفية خضراء عميقة (انظر
+     ic_launcher_background). أُضيفت لأن ic_launcher.xml
+     كان يشير إلى @mipmap/ic_launcher_foreground غير الموجود،
+     فكان ربط الموارد (AAPT) يفشل في بناء الإصدار. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- مظلة المتجر -->
+    <path
+        android:fillColor="#FAF7F0"
+        android:pathData="M14,26 H94 L88,44 H20 Z" />
+    <!-- جسم المتجر -->
+    <path
+        android:fillColor="#FAF7F0"
+        android:pathData="M22,44 H86 V86 H22 Z" />
+    <!-- نافذتان وباب بلون الخلفية (قصّ بصري) -->
+    <path
+        android:fillColor="#0B3D2E"
+        android:pathData="M28,52 H42 V64 H28 Z" />
+    <path
+        android:fillColor="#0B3D2E"
+        android:pathData="M66,52 H80 V64 H66 Z" />
+    <path
+        android:fillColor="#0B3D2E"
+        android:pathData="M48,62 H60 V86 H48 Z" />
+    <!-- قاعدة المتجر -->
+    <path
+        android:fillColor="#B98A1F"
+        android:pathData="M18,86 H90 V90 H18 Z" />
+</vector>
