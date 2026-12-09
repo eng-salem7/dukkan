@@ -414,32 +414,37 @@ class _PosScreenState extends State<PosScreen> {
   Widget build(BuildContext context) {
     final products = _productsRepo.search(_query);
     final customers = _customersRepo.listCustomers();
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.all(12),
-          child: Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _searchController,
-                  decoration: const InputDecoration(
-                    labelText: 'بحث عن منتج بالاسم أو الباركود',
-                    prefixIcon: Icon(Icons.search),
-                    border: OutlineInputBorder(),
+    // الشاشة قابلة للتمرير كاملة بدل عمود بملء الارتفاع: فاللوحة
+    // السفلية (زبون + إجمالي + أزرار) تكبر بوجود زبائن (قائمة
+    // منسدلة)، فيفيض العمود على الشاشات القصيرة بـ ~٤٠ بكسل.
+    // قائمة السلة بارتفاع ثابت هنا، والتمرير الكلي يمتص الزيادة.
+    return SingleChildScrollView(
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _searchController,
+                    decoration: const InputDecoration(
+                      labelText: 'بحث عن منتج بالاسم أو الباركود',
+                      prefixIcon: Icon(Icons.search),
+                      border: OutlineInputBorder(),
+                    ),
+                    onChanged: (value) => setState(() => _query = value),
                   ),
-                  onChanged: (value) => setState(() => _query = value),
                 ),
-              ),
-              const SizedBox(width: 8),
-              FilledButton.icon(
-                onPressed: _scanBarcode,
-                icon: const Icon(Icons.qr_code_scanner),
-                label: const Text('مسح باركود'),
-              ),
-            ],
+                const SizedBox(width: 8),
+                FilledButton.icon(
+                  onPressed: _scanBarcode,
+                  icon: const Icon(Icons.qr_code_scanner),
+                  label: const Text('مسح باركود'),
+                ),
+              ],
+            ),
           ),
-        ),
         SizedBox(
           height: 140,
           child: products.isEmpty
@@ -492,7 +497,8 @@ class _PosScreenState extends State<PosScreen> {
             ],
           ),
         ),
-        Expanded(
+        SizedBox(
+          height: 220,
           child: _cart.isEmpty
               ? const Center(child: Text('السلة فارغة — أضف منتجات من الأعلى'))
               : ListView.builder(
@@ -605,6 +611,7 @@ class _PosScreenState extends State<PosScreen> {
           ),
         ),
       ],
+    ),
     );
   }
 }

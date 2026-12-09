@@ -322,3 +322,169 @@ class DebtEntry {
         createdAt: DateTime.parse(map['created_at'] as String),
       );
 }
+
+/// طريقة استلام طلب الزبون عن بُعد (المرحلة 7).
+enum OrderMethod { delivery, pickup, credit }
+
+extension OrderMethodX on OrderMethod {
+  String get value => name;
+
+  String get label => switch (this) {
+        OrderMethod.delivery => 'توصيل (كاش عند الاستلام)',
+        OrderMethod.pickup => 'استلام من الدكان',
+        OrderMethod.credit => 'بالدين',
+      };
+
+  static OrderMethod fromValue(String value) => switch (value) {
+        'delivery' => OrderMethod.delivery,
+        'pickup' => OrderMethod.pickup,
+        _ => OrderMethod.credit,
+      };
+}
+
+/// حالة طلب الزبون: قيد الانتظار ← تأكيد ← جاهز ← تم التوصيل/الاستلام.
+/// الإلغاء ممكن من قيد الانتظار أو التأكيد أو الجاهز فقط.
+enum OrderStatus { pending, confirmed, ready, delivered, cancelled }
+
+extension OrderStatusX on OrderStatus {
+  String get value => name;
+
+  String get label => switch (this) {
+        OrderStatus.pending => 'قيد الانتظار',
+        OrderStatus.confirmed => 'مؤكد',
+        OrderStatus.ready => 'جاهز',
+        OrderStatus.delivered => 'تم التوصيل/الاستلام',
+        OrderStatus.cancelled => 'ملغى',
+      };
+
+  static OrderStatus fromValue(String value) => switch (value) {
+        'pending' => OrderStatus.pending,
+        'confirmed' => OrderStatus.confirmed,
+        'ready' => OrderStatus.ready,
+        'delivered' => OrderStatus.delivered,
+        'cancelled' => OrderStatus.cancelled,
+        _ => OrderStatus.pending,
+      };
+
+  /// هل الحالة نهائية (لا انتقال بعدها)؟
+  bool get isTerminal =>
+      this == OrderStatus.delivered || this == OrderStatus.cancelled;
+
+  /// الانتقالات المسموحة من هذه الحالة.
+  List<OrderStatus> get allowedNext => switch (this) {
+        OrderStatus.pending => [OrderStatus.confirmed, OrderStatus.cancelled],
+        OrderStatus.confirmed => [OrderStatus.ready, OrderStatus.cancelled],
+        OrderStatus.ready => [OrderStatus.delivered, OrderStatus.cancelled],
+        OrderStatus.delivered => [],
+        OrderStatus.cancelled => [],
+      };
+}
+
+/// طلب زبون عن بُعد (المرحلة 7).
+/// يُنشأ على جهاز الزبون بمعرّف UUID ويُدفع إلى Supabase بإدخال
+/// مجهول (الزبون بلا حساب Supabase Auth)؛ ويقرأه المالك من جهازه.
+/// customerId معرّف محلي لسجل الزبون (قد لا يوجد على جهاز المالك
+/// بعد — الربط الأساسي برقم الجوال والاسم).
+class CustomerOrder {
+  CustomerOrder({
+    required this.id,
+    this.customerId,
+    required this.customerName,
+    required this.customerPhone,
+    required this.method,
+    this.address = '',
+    this.status = OrderStatus.pending,
+    required this.totalYer,
+    DateTime? createdAt,
+  }) : createdAt = createdAt ?? DateTime.now();
+
+  final String id;
+  final String? customerId;
+  final String customerName;
+  final String customerPhone;
+  final OrderMethod method;
+  final String address;
+  final OrderStatus status;
+  final double totalYer;
+  final DateTime createdAt;
+
+  CustomerOrder copyWith({
+    String? customerId,
+    String? customerName,
+    String? customerPhone,
+    OrderMethod? method,
+    String? address,
+    OrderStatus? status,
+    double? totalYer,
+  }) =>
+      CustomerOrder(
+        id: id,
+        customerId: customerId ?? this.customerId,
+        customerName: customerName ?? this.customerName,
+        customerPhone: customerPhone ?? this.customerPhone,
+        method: method ?? this.method,
+        address: address ?? this.address,
+        status: status ?? this.status,
+        totalYer: totalYer ?? this.totalYer,
+        createdAt: createdAt,
+      );
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'customer_id': customerId,
+        'customer_name': customerName,
+        'customer_phone': customerPhone,
+        'method': method.value,
+        'address': address,
+        'status': status.value,
+        'total_yer': totalYer,
+        'created_at': createdAt.toIso8601String(),
+      };
+
+  factory CustomerOrder.fromMap(Map<String, dynamic> map) => CustomerOrder(
+        id: map['id'] as String,
+        customerId: map['customer_id'] as String?,
+        customerName: map['customer_name'] as String? ?? '',
+        customerPhone: map['customer_phone'] as String? ?? '',
+        method: OrderMethodX.fromValue(map['method'] as String? ?? 'credit'),
+        address: map['address'] as String? ?? '',
+        status: OrderStatusX.fromValue(map['status'] as String? ?? 'pending'),
+        totalYer: (map['total_yer'] as num).toDouble(),
+        createdAt: DateTime.parse(map['created_at'] as String),
+      );
+}
+
+/// صنف من أصناف طلب الزبون (سعر لحظة الطلب محفوظ كنسخة).
+class OrderItem {
+  const OrderItem({
+    required this.id,
+    required this.orderId,
+    required this.productId,
+    required this.qty,
+    required this.priceSnapshot,
+  });
+
+  final String id;
+  final String orderId;
+  final String productId;
+  final double qty;
+  final double priceSnapshot;
+
+  double get lineTotal => qty * priceSnapshot;
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'order_id': orderId,
+        'product_id': productId,
+        'qty': qty,
+        'price_snapshot': priceSnapshot,
+      };
+
+  factory OrderItem.fromMap(Map<String, dynamic> map) => OrderItem(
+        id: map['id'] as String,
+        orderId: map['order_id'] as String,
+        productId: map['product_id'] as String,
+        qty: (map['qty'] as num).toDouble(),
+        priceSnapshot: (map['price_snapshot'] as num).toDouble(),
+      );
+}

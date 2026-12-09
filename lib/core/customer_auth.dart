@@ -27,6 +27,15 @@ class CustomerAuthResult {
   bool get isOk => error == null;
 }
 
+/// نتيجة تسجيل زبون ذاتي: الزبون عند النجاح أو رسالة خطأ عربية.
+class CustomerRegistrationResult {
+  const CustomerRegistrationResult.ok(this.customer) : error = null;
+  const CustomerRegistrationResult.error(this.error) : customer = null;
+  final Customer? customer;
+  final String? error;
+  bool get isOk => error == null;
+}
+
 class CustomerAuthService {
   CustomerAuthService({LocalStore? store, SyncService? sync})
       : _store = store ?? LocalStore.instance,
@@ -83,6 +92,54 @@ class CustomerAuthService {
       if (customer.phone.trim() == clean) return customer;
     }
     return null;
+  }
+
+  /// تسجيل زبون جديد بنفسه (المرحلة 7): الاسم + رقم الجوال +
+  /// PIN من ٦ أحرف يختاره الزبون ويُحفظ محلياً فقط على جهازه
+  /// (PBKDF2)؛ ويدخل مباشرة بعد التسجيل.
+  /// الصف يُدفع إلى Supabase بدون تجزئة PIN أبداً (يستثنيها
+  /// sanitizeRowForSync، وسياسة الإدخال المجهول في ترحيل 0004
+  /// ترفض أي صف يحمل قيماً فيهما).
+  /// قيد: منع تكرار رقم الجوال محلي فقط على هذا الجهاز — فجوال
+  /// زبون جديد فارغ من زبائن المحل الآخرين، وقد يسجّل الرقم
+  /// نفسه من جهازين قبل أن يراهما المالك (لا قيد فريد على
+  /// phone في قاعدة البيانات — انظر docs/phase-7-orders.md).
+  Future<CustomerRegistrationResult> registerSelf({
+    required String name,
+    required String phone,
+    required String pin,
+  }) async {
+    final cleanName = name.trim();
+    final cleanPhone = phone.trim();
+    if (cleanName.isEmpty) {
+      return const CustomerRegistrationResult.error('أدخل اسمك');
+    }
+    if (cleanPhone.isEmpty) {
+      return const CustomerRegistrationResult.error('أدخل رقم الجوال');
+    }
+    if (pin.length < 6) {
+      return const CustomerRegistrationResult.error(
+        'كلمة المرور ٦ أحرف على الأقل',
+      );
+    }
+    if (_findByPhone(cleanPhone) != null) {
+      return const CustomerRegistrationResult.error(
+        'رقم الجوال مسجّل من قبل — سجّل دخولك به',
+      );
+    }
+    final salt = newSalt();
+    final customer = Customer(
+      id: _store.newId(),
+      name: cleanName,
+      phone: cleanPhone,
+      pinHash: hashPin(pin, salt),
+      pinSalt: salt,
+    );
+    await _store.customers.put(customer.id, customer.toMap());
+    await _sync.recordAndTry(Boxes.customers, customer.id, 'upsert');
+    currentCustomer.value = customer;
+    await _saveCustomerSession(customer);
+    return CustomerRegistrationResult.ok(customer);
   }
 
   /// يضع المالك كلمة مرور طلب لزبون (أو يغيّرها). كلمة المرور

@@ -1,4 +1,4 @@
-// واجهة التطبيق: عربي RTL بالكامل، ٥ تبويبات.
+// واجهة التطبيق: عربي RTL بالكامل، ٦ تبويبات.
 
 import 'package:material_ui/material_ui.dart';
 import 'core/auth_service.dart';
@@ -8,6 +8,7 @@ import 'core/theme.dart';
 import 'features/auth/auth_gate.dart';
 import 'features/barcode/barcode_catalog_screen.dart';
 import 'features/debts/debts_screen.dart';
+import 'features/orders/owner_orders_screen.dart';
 import 'features/pos/pos_screen.dart';
 import 'features/products/products_screen.dart';
 import 'features/reports/reports_screen.dart';
@@ -74,8 +75,16 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   var _index = 1;
 
-  /// تبويبات المالك الخمسة: المنتجات، نقطة البيع، الديون، التقارير، الباركود.
-  static const _titles = ['المنتجات', 'نقطة البيع', 'الديون', 'التقارير', 'الباركود'];
+  /// تبويبات المالك الستة: المنتجات، نقطة البيع، الديون، التقارير،
+  /// الباركود، الطلبات.
+  static const _titles = [
+    'المنتجات',
+    'نقطة البيع',
+    'الديون',
+    'التقارير',
+    'الباركود',
+    'الطلبات',
+  ];
 
   static const _pages = [
     ProductsScreen(),
@@ -83,6 +92,7 @@ class _HomeScreenState extends State<HomeScreen> {
     DebtsScreen(),
     ReportsScreen(),
     BarcodeCatalogScreen(),
+    OwnerOrdersScreen(),
   ];
 
   static const _navItems = [
@@ -105,6 +115,10 @@ class _HomeScreenState extends State<HomeScreen> {
     BottomNavigationBarItem(
       icon: Icon(Icons.qr_code_scanner),
       label: 'الباركود',
+    ),
+    BottomNavigationBarItem(
+      icon: Icon(Icons.receipt_long),
+      label: 'الطلبات',
     ),
   ];
 

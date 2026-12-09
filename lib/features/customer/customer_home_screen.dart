@@ -1,7 +1,10 @@
 // شاشة حساب الزبون — مكتبة Flutter الأصلية فقط.
-// يراها الزبون بعد دخوله برقم جواله وكلمة المرور:
-// دينه الحالي، وطلب جديد بالدين، ومشترياته، وسجل ديونه.
-// الطلب بالدين فاتورة آجلة تُسجَّل ديناً على الزبون نفسه في دفتر الديون.
+// يراها الزبون بعد دخوله برقم جواله وكلمة المرور (أو تسجيله الذاتي):
+// دينه الحالي، وتصفح المنتجات بصورها والطلب (توصيل كاش عند
+// الاستلام، أو استلام من الدكان، أو بالدين)، وطلباته وحالاتها،
+// ومشترياته، وسجل ديونه.
+// الطلب يُنشأ بحالة «قيد الانتظار»؛ ويخصم المخزون ويسجّل الدين
+// عند تأكيد المالك لا عند إنشاء الطلب (انظر OrdersService).
 // تُغلَّف بـ FlutterMaterialScope عند عرضها (انظر AuthGate).
 
 import 'package:flutter/material.dart';
@@ -10,9 +13,11 @@ import '../../core/customer_auth.dart';
 import '../../core/formatting.dart';
 import '../../core/local_store.dart';
 import '../../core/models.dart';
+import '../../core/sync_service.dart';
 import '../../core/theme.dart';
 import '../debts/debts_repository.dart';
-import '../pos/pos_service.dart';
+import '../orders/orders_service.dart';
+import '../products/product_image.dart';
 import '../products/products_repository.dart';
 
 class CustomerHomeScreen extends StatefulWidget {
@@ -25,17 +30,42 @@ class CustomerHomeScreen extends StatefulWidget {
 class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
   final _customerAuth = CustomerAuthService.instance;
   final _debts = DebtsService();
-  final _posService = PosService();
+  final _ordersService = OrdersService();
   final _productsRepo = ProductsRepository();
   final _cart = Cart();
   final _searchController = TextEditingController();
+  final _addressController = TextEditingController();
   var _query = '';
+  String? _selectedCategoryId;
+  var _method = OrderMethod.delivery;
   String? _message;
+  var _syncing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _pullCatalog();
+  }
 
   @override
   void dispose() {
     _searchController.dispose();
+    _addressController.dispose();
     super.dispose();
+  }
+
+  /// يسحب الكتالوج (وطلبات الزبون) عند فتح الشاشة — فجوال الزبون
+  /// الجديد فارغ محلياً حتى يسحب منتجات الدكان من Supabase.
+  /// بلا ربط أو بلا اتصال يبقى ما لديه محلياً دون تعطّل.
+  Future<void> _pullCatalog() async {
+    final customer = _customerAuth.customer;
+    if (customer == null) return;
+    setState(() => _syncing = true);
+    try {
+      await SyncService().pullAll(customerPhone: customer.phone);
+    } finally {
+      if (mounted) setState(() => _syncing = false);
+    }
   }
 
   List<Sale> get _mySales {
@@ -50,21 +80,30 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     return sales;
   }
 
-  /// تأكيد الطلب بالدين: فاتورة آجلة بكامل المبلغ على الزبون.
+  List<CustomerOrder> get _myOrders {
+    final customer = _customerAuth.customer;
+    if (customer == null) return [];
+    return _ordersService.myOrders(customer.phone);
+  }
+
+  /// تأكيد الطلب بالطريقة المختارة: توصيل أو استلام أو دين.
+  /// يُنشأ الطلب بحالة «قيد الانتظار»؛ والتوصيل يحتاج عنواناً.
   Future<void> _confirmOrder() async {
     final customer = _customerAuth.customer;
     if (customer == null) return;
-    final result = await _posService.checkout(
+    final result = await _ordersService.createOrder(
+      customer: customer,
       cart: _cart,
-      type: SaleType.credit,
-      customerId: customer.id,
+      method: _method,
+      address: _addressController.text,
     );
     if (!result.isOk) {
       setState(() => _message = result.error);
       return;
     }
     _cart.clear();
-    setState(() => _message = 'تم إرسال طلبك — أُضيف المبلغ إلى دينك');
+    _addressController.clear();
+    setState(() => _message = 'تم إرسال طلبك — حالته: قيد الانتظار');
   }
 
   Future<void> _signOut() async {
@@ -80,13 +119,36 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
       );
     }
     final balance = _debts.balanceOf(customer.id);
-    final products = _productsRepo.search(_query);
+    final categories = _productsRepo.listCategories();
+    final allProducts = _productsRepo.search(_query);
+    final products = allProducts.where((p) {
+      if (_selectedCategoryId != null &&
+          p.categoryId != _selectedCategoryId) {
+        return false;
+      }
+      return true;
+    }).toList();
     final sales = _mySales;
+    final orders = _myOrders;
     final entries = _debts.ledgerFor(customer.id);
     return Scaffold(
       appBar: AppBar(
         title: Text('حساب ${customer.name}'),
         actions: [
+          IconButton(
+            icon: _syncing
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: AppColors.cream,
+                    ),
+                  )
+                : const Icon(Icons.refresh),
+            tooltip: 'تحديث المنتجات والطلبات',
+            onPressed: _syncing ? null : _pullCatalog,
+          ),
           IconButton(
             icon: const Icon(Icons.logout),
             tooltip: 'تسجيل الخروج',
@@ -133,7 +195,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
             ],
             const SizedBox(height: AppSpacing.lg),
             const Text(
-              'اطلب بالدين',
+              'تصفح المنتجات',
               style: TextStyle(
                 fontSize: AppTextSizes.titleMedium,
                 fontWeight: FontWeight.w600,
@@ -149,40 +211,40 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
               ),
               onChanged: (value) => setState(() => _query = value),
             ),
+            if (categories.isNotEmpty) ...[
+              const SizedBox(height: AppSpacing.sm),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    _categoryChip(null, 'الكل'),
+                    ...categories.map(
+                      (c) => _categoryChip(c.id, c.name),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: AppSpacing.sm),
             if (products.isEmpty)
               const Text('لا توجد منتجات مطابقة')
             else
-              ...products.map((product) {
-                final inCart = _cart.lineFor(product.id);
-                return ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(product.name),
-                  subtitle: Text(
-                    '${formatYer(product.priceYer)} • متوفر: '
-                    '${formatQty(product.stock, product.unit)}',
-                  ),
-                  trailing: inCart == null
-                      ? IconButton(
-                          key: Key('order-add-${product.id}'),
-                          icon: const Icon(Icons.add_shopping_cart),
-                          tooltip: 'أضف إلى الطلب',
-                          onPressed: () {
-                            final result = _cart.add(product);
-                            if (!result.isOk) {
-                              setState(() => _message = result.error);
-                              return;
-                            }
-                            setState(() {});
-                          },
-                        )
-                      : Text(
-                          'في الطلب: ${formatQty(inCart.qty, product.unit)}',
-                        ),
-                );
-              }),
+              GridView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                gridDelegate:
+                    const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 2,
+                  mainAxisSpacing: AppSpacing.sm,
+                  crossAxisSpacing: AppSpacing.sm,
+                  childAspectRatio: 0.72,
+                ),
+                itemCount: products.length,
+                itemBuilder: (context, index) =>
+                    _productCard(products[index]),
+              ),
             if (!_cart.isEmpty) ...[
-              const SizedBox(height: AppSpacing.sm),
+              const SizedBox(height: AppSpacing.lg),
               Card(
                 color: AppColors.surfaceWarm,
                 child: Padding(
@@ -190,6 +252,13 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      const Text(
+                        'سلتك',
+                        style: TextStyle(
+                          fontSize: AppTextSizes.titleSmall,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
                       ..._cart.lines.map((line) {
                         return Row(
                           children: [
@@ -225,29 +294,100 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                         );
                       }),
                       const SizedBox(height: AppSpacing.sm),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              'الإجمالي: ${formatYer(_cart.total)}',
-                              style: const TextStyle(
-                                fontSize: AppTextSizes.titleSmall,
-                                fontWeight: FontWeight.bold,
-                              ),
+                      Text(
+                        'الإجمالي: ${formatYer(_cart.total)}',
+                        style: const TextStyle(
+                          fontSize: AppTextSizes.titleSmall,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: AppSpacing.sm),
+                      const Text(
+                        'طريقة الاستلام',
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      RadioGroup<OrderMethod>(
+                        groupValue: _method,
+                        onChanged: (value) =>
+                            setState(() => _method = value!),
+                        child: Column(
+                          children: [
+                            RadioListTile<OrderMethod>(
+                              title: Text(OrderMethod.delivery.label),
+                              value: OrderMethod.delivery,
+                              contentPadding: EdgeInsets.zero,
                             ),
+                            RadioListTile<OrderMethod>(
+                              title: Text(OrderMethod.pickup.label),
+                              value: OrderMethod.pickup,
+                              contentPadding: EdgeInsets.zero,
+                            ),
+                            RadioListTile<OrderMethod>(
+                              title: Text(OrderMethod.credit.label),
+                              value: OrderMethod.credit,
+                              contentPadding: EdgeInsets.zero,
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (_method == OrderMethod.delivery) ...[
+                        const SizedBox(height: AppSpacing.sm),
+                        TextField(
+                          controller: _addressController,
+                          decoration: const InputDecoration(
+                            labelText: 'عنوان التوصيل',
+                            prefixIcon: Icon(Icons.location_on),
+                            border: OutlineInputBorder(),
                           ),
-                          FilledButton(
-                            key: const Key('confirm-order'),
-                            onPressed: _confirmOrder,
-                            child: const Text('تأكيد الطلب بالدين'),
-                          ),
-                        ],
+                        ),
+                      ],
+                      const SizedBox(height: AppSpacing.sm),
+                      FilledButton(
+                        key: const Key('confirm-order'),
+                        onPressed: _confirmOrder,
+                        child: const Text('تأكيد الطلب'),
                       ),
                     ],
                   ),
                 ),
               ),
             ],
+            const SizedBox(height: AppSpacing.lg),
+            const Text(
+              'طلباتي',
+              style: TextStyle(
+                fontSize: AppTextSizes.titleMedium,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            if (orders.isEmpty)
+              const Text('لا توجد طلبات بعد')
+            else
+              ...orders.map((order) {
+                return ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                    'طلب ${formatDate(order.createdAt)} — '
+                    '${formatYer(order.totalYer)}',
+                  ),
+                  subtitle: Text(
+                    '${order.method.label}'
+                    '${order.method == OrderMethod.delivery && order.address.isNotEmpty ? ' • ${order.address}' : ''}',
+                  ),
+                  trailing: Text(
+                    order.status.label,
+                    style: TextStyle(
+                      color: order.status == OrderStatus.cancelled
+                          ? AppColors.danger
+                          : order.status == OrderStatus.delivered
+                              ? AppColors.midGreen
+                              : AppColors.gold,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                );
+              }),
             const SizedBox(height: AppSpacing.lg),
             const Text(
               'مشترياتي',
@@ -304,6 +444,108 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                   ),
                 );
               }),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _categoryChip(String? categoryId, String label) {
+    final selected = _selectedCategoryId == categoryId;
+    return Padding(
+      padding: const EdgeInsetsDirectional.only(end: AppSpacing.sm),
+      child: ChoiceChip(
+        label: Text(label),
+        selected: selected,
+        onSelected: (_) =>
+            setState(() => _selectedCategoryId = categoryId),
+      ),
+    );
+  }
+
+  Widget _productCard(Product product) {
+    final inCart = _cart.lineFor(product.id);
+    final outOfStock = product.stock <= 0 || !product.isActive;
+    return Card(
+      color: AppColors.surface,
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.sm),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Center(
+              child: ProductImageThumbnail(
+                imagePath: product.imagePath,
+                size: 72,
+              ),
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            Text(
+              product.name,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            Text(
+              formatYer(product.priceYer),
+              style: const TextStyle(color: AppColors.gold),
+            ),
+            Text(
+              outOfStock
+                  ? 'غير متوفر'
+                  : 'متوفر: ${formatQty(product.stock, product.unit)}',
+              style: TextStyle(
+                fontSize: AppTextSizes.bodySmall,
+                color: outOfStock ? AppColors.danger : AppColors.muted,
+              ),
+            ),
+            const Spacer(),
+            if (outOfStock)
+              const Text(
+                'غير متوفر',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: AppColors.danger),
+              )
+            else if (inCart == null)
+              FilledButton.tonal(
+                key: Key('order-add-${product.id}'),
+                onPressed: () {
+                  final result = _cart.add(product);
+                  if (!result.isOk) {
+                    setState(() => _message = result.error);
+                    return;
+                  }
+                  setState(() {});
+                },
+                child: const Text('أضف إلى السلة'),
+              )
+            else
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  IconButton(
+                    key: Key('order-dec-${product.id}'),
+                    icon: const Icon(Icons.remove),
+                    onPressed: () {
+                      _cart.setQty(product.id, inCart.qty - 1);
+                      setState(() {});
+                    },
+                  ),
+                  Text(formatQty(inCart.qty, product.unit)),
+                  IconButton(
+                    key: Key('order-inc-${product.id}'),
+                    icon: const Icon(Icons.add),
+                    onPressed: () {
+                      final result = _cart.add(product);
+                      if (!result.isOk) {
+                        setState(() => _message = result.error);
+                        return;
+                      }
+                      setState(() {});
+                    },
+                  ),
+                ],
+              ),
           ],
         ),
       ),

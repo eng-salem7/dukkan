@@ -15,6 +15,11 @@ class Boxes {
   static const String sales = 'sales';
   static const String saleItems = 'sale_items';
   static const String debtLedger = 'debt_ledger';
+
+  /// طلبات الزبائن عن بُعد (المرحلة 7) وأصنافها.
+  static const String orders = 'orders';
+  static const String orderItems = 'order_items';
+
   static const String syncQueue = 'sync_queue';
 
   /// حسابات المستخدمين المحلية (الوضع المحلي) + الجلسة المحفوظة.
@@ -36,6 +41,8 @@ class Boxes {
     sales,
     saleItems,
     debtLedger,
+    orders,
+    orderItems,
     syncQueue,
     appUsers,
     session,
@@ -51,7 +58,6 @@ class LocalStore {
   static final LocalStore instance = LocalStore._();
 
   final Map<String, Box<dynamic>> _boxes = {};
-  var _counter = 0;
   final _random = Random();
 
   /// يفتح كل الصناديق. يُستدعى مرة واحدة عند بدء التطبيق
@@ -116,6 +122,8 @@ class LocalStore {
   Box<dynamic> get sales => box(Boxes.sales);
   Box<dynamic> get saleItems => box(Boxes.saleItems);
   Box<dynamic> get debtLedger => box(Boxes.debtLedger);
+  Box<dynamic> get orders => box(Boxes.orders);
+  Box<dynamic> get orderItems => box(Boxes.orderItems);
   Box<dynamic> get syncQueue => box(Boxes.syncQueue);
   Box<dynamic> get appUsers => box(Boxes.appUsers);
   Box<dynamic> get session => box(Boxes.session);
@@ -129,11 +137,21 @@ class LocalStore {
     }
   }
 
-  /// معرّف فريد محلي (زمن + عدّاد + عشوائي قصير).
+  /// معرّف فريد بصيغة UUID v4 — صالح كمعرّف في جداول Supabase
+  /// (أعمدتها uuid)، فأي معرّف بصيغة أخرى يرفضه إدخال قاعدة
+  /// البيانات. كان newId() يولّد سابقاً «زمن_عدّاد_عشوائي» فتفشل
+  /// مزامنة أي صف جديد إلى Supabase بصمت ويبقى في الطابور
+  /// (ومنها طلبات الزبائن المجهولة، التي لا يقبل إدخالها بلا
+  /// معرّف صالح). الصفوف القديمة بمعرّفات غير UUID تبقى كما هي.
   String newId() {
-    _counter++;
-    return '${DateTime.now().microsecondsSinceEpoch}_$_counter'
-        '${_random.nextInt(1000).toString().padLeft(3, '0')}';
+    final bytes = List<int>.generate(16, (_) => _random.nextInt(256));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40; // الإصدار 4
+    bytes[8] = (bytes[8] & 0x3f) | 0x80; // المتغير 10
+    String hex(int b) => b.toRadixString(16).padLeft(2, '0');
+    String part(int from, int to) =>
+        bytes.sublist(from, to).map(hex).join();
+    return '${part(0, 4)}-${part(4, 6)}-${part(6, 8)}-'
+        '${part(8, 10)}-${part(10, 16)}';
   }
 
   /// يقرأ كل السجلات من صندوق كخرائط.

@@ -50,6 +50,34 @@ bool isUuid(String value) => RegExp(
       r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
     ).hasMatch(value);
 
+/// نتيجة سحب من Supabase: عدد الصفوف المسحوبة من كل جدول،
+/// وهل كان الربط مهيأً أصلاً.
+class PullResult {
+  const PullResult({
+    this.categories = 0,
+    this.products = 0,
+    this.orders = 0,
+    this.orderItems = 0,
+    this.configured = false,
+  });
+
+  final int categories;
+  final int products;
+  final int orders;
+  final int orderItems;
+  final bool configured;
+
+  int get total => categories + products + orders + orderItems;
+}
+
+/// دالة جلب قابلة للحقن في الاختبارات: تعيد صفوف جدول من
+/// Supabase؛ وقيم المرشّحات إما مساواة أو قائمة (تُترجم إلى in).
+/// الافتراضي يستخدم عميل Supabase الفعلي.
+typedef PullFetcher = Future<List<Map<String, dynamic>>> Function(
+  String table,
+  Map<String, dynamic> filters,
+);
+
 /// خدمة مزامنة بسيطة وقابلة للاختبار دون شبكة.
 class SyncService {
   SyncService({
@@ -57,9 +85,10 @@ class SyncService {
     this._client,
     String? Function()? shopOwnerIdProvider,
     this._imageSync,
+    PullFetcher? pullFetcher,
   })  : _store = store ?? LocalStore.instance,
-        _shopOwnerIdProvider = shopOwnerIdProvider ??
-            (() => AuthService.instance.shopOwnerId);
+        _shopOwnerIdProviderOverride = shopOwnerIdProvider,
+        _pullFetcherOverride = pullFetcher;
 
   final LocalStore _store;
   final SupabaseClient? _client;
@@ -72,7 +101,37 @@ class SyncService {
       _imageSync ?? ProductImageSync(store: _store, client: _client);
 
   /// يزوّد معرّف مالك الدكان لختم الصفوف؛ الافتراضي من المستخدم الحالي.
-  final String? Function() _shopOwnerIdProvider;
+  final String? Function()? _shopOwnerIdProviderOverride;
+
+  /// جلب السحب؛ الافتراضي من عميل Supabase الفعلي.
+  final PullFetcher? _pullFetcherOverride;
+
+  /// معرّف مالك الدكان لختم الصفوف: حساب المالك المسجّل أولاً،
+  /// ثم معرّف المالك المعرَف من الكتالوج المسحوب (لأجهزة الزبائن
+  /// المجهولة التي لا تملك حساب مالك — انظر pullAll).
+  String? _shopOwnerId() {
+    final override = _shopOwnerIdProviderOverride;
+    if (override != null) return override();
+    return AuthService.instance.shopOwnerId ?? _catalogOwnerId();
+  }
+
+  /// هل المالك مسجّل دخوله على هذا الجهاز؟ (يقرر فرع السحب:
+  /// المالك يسحب كل الطلبات، والزبون يسحب طلباته فقط.)
+  /// معرّف المالك المعرَف من الكتالوج لا يكفي هنا — فهو موجود
+  /// أيضاً على أجهزة الزبائن بعد سحب الكتالوج.
+  bool _isOwnerSignedIn() {
+    final override = _shopOwnerIdProviderOverride;
+    if (override != null) return override() != null;
+    return AuthService.instance.shopOwnerId != null;
+  }
+
+  /// معرّف مالك الدكان كما ظهر في صفوف المنتجات المسحوبة
+  /// (عمود owner_id)؛ null إن لم يُسحب الكتالوج بعد أو بلا مالك.
+  String? _catalogOwnerId() {
+    final raw = _store.session.get('catalog_owner_id');
+    final value = raw is String ? raw : null;
+    return value != null && isUuid(value) ? value : null;
+  }
 
   SupabaseClient? get _supabase =>
       _client ?? (SupabaseConfig.isConfigured ? Supabase.instance.client : null);
@@ -113,7 +172,7 @@ class SyncService {
           final stamped = sanitizeRowForSync(
             table,
             Map<String, dynamic>.from(row as Map),
-            _shopOwnerIdProvider(),
+            _shopOwnerId(),
           );
           await client.from(table).upsert(stamped);
         }
@@ -149,5 +208,137 @@ class SyncService {
     }
     final count = await syncAll();
     return count > 0 ? SyncResult.synced : SyncResult.queuedOffline;
+  }
+
+  // -- السحب (pull) --------------------------------------------------------
+  // يجلب الكتالوج (الفئات والمنتجات) من Supabase إلى Hive المحلي،
+  // فيرى الزبون منتجات الدكان على جهازه هو لا على جهاز المالك فقط.
+  // بلا ربط أو بلا اتصال يعود 0 دون تعطّل ودون مسّ أي بيانات محلية.
+  // لا يسحب جدول customers أبداً: تجزئة PIN وملحها محليان فقط،
+  // ولا تُكتب فوق أي قيمة محلية بقيم فارغة من السحابة.
+  // الدمج بالمعرّف (آخر نسخة من السحابة تفوز بالصف نفسه)؛ ولا
+  // يُحذف أي صف محلي لا يوجد في السحابة (قد يكون تعديلاً لم
+  // يُدفع بعد).
+
+  /// الجلب الفعلي من Supabase (أو المحاكاة المحقونة في الاختبارات).
+  Future<List<Map<String, dynamic>>> _fetch(
+    String table,
+    Map<String, dynamic> filters,
+  ) async {
+    final fetcher = _pullFetcherOverride;
+    if (fetcher != null) return fetcher(table, filters);
+    final client = _supabase;
+    if (client == null) return [];
+    var query = client.from(table).select();
+    for (final entry in filters.entries) {
+      final value = entry.value;
+      if (value is List) {
+        query = query.inFilter(entry.key, value);
+      } else {
+        query = query.eq(entry.key, value);
+      }
+    }
+    final rows = await query;
+    return rows.map((row) => Map<String, dynamic>.from(row)).toList();
+  }
+
+  /// يدمج صفوفاً مسحوبة في صندوق Hive بمعرّفها؛ يتخطى الصفوف بلا
+  /// معرّف. يعيد عدد الصفوف المدمجة.
+  int _mergeRows(String boxName, List<Map<String, dynamic>> rows) {
+    final box = _store.box(boxName);
+    var merged = 0;
+    for (final row in rows) {
+      final id = row['id'];
+      if (id is! String || id.isEmpty) continue;
+      box.put(id, Map<String, dynamic>.from(row));
+      merged++;
+    }
+    return merged;
+  }
+
+  /// يستخرج معرّف مالك الدكان من صفوف منتجات مسحوبة (عمود owner_id).
+  String? _catalogOwnerIdFrom(List<Map<String, dynamic>> rows) {
+    for (final row in rows) {
+      final ownerId = row['owner_id'];
+      if (ownerId is String && isUuid(ownerId)) return ownerId;
+    }
+    return null;
+  }
+
+  /// يسحب الكتالوج من Supabase إلى Hive المحلي.
+  /// [customerPhone] رقم جوال الزبون الحالي لسحب طلباته فقط
+  /// (جهاز الزبون)؛ وجهاز المالك يسحب كل الطلبات وأصنافها.
+  /// كل جدول يُسحب مستقلاً: فشل جدول لا يمنع سحب غيره ولا يرمي
+  /// استثناءً أبداً — يعمل التطبيق أوفلاين بما لديه محلياً.
+  Future<PullResult> pullAll({String? customerPhone}) async {
+    if (_supabase == null && _pullFetcherOverride == null) {
+      return const PullResult();
+    }
+    var categories = 0;
+    var products = 0;
+    var orders = 0;
+    var items = 0;
+    try {
+      categories = _mergeRows(
+        Boxes.categories,
+        await _fetch(Boxes.categories, const {}),
+      );
+    } catch (_) {
+      // يبقى الكتالوج المحلي كما هو.
+    }
+    try {
+      final rows = await _fetch(Boxes.products, const {});
+      products = _mergeRows(Boxes.products, rows);
+      final ownerId = _catalogOwnerIdFrom(rows);
+      if (ownerId != null) {
+        await _store.session.put('catalog_owner_id', ownerId);
+      }
+    } catch (_) {
+      // يبقى الكتالوج المحلي كما هو.
+    }
+    final phone = customerPhone?.trim() ?? '';
+    if (_isOwnerSignedIn()) {
+      // جهاز المالك (مسجّل): كل الطلبات وأصنافها.
+      try {
+        final rows = await _fetch(Boxes.orders, const {});
+        orders = _mergeRows(Boxes.orders, rows);
+        items = await _pullOrderItems(
+          rows.map((row) => row['id']).whereType<String>().toList(),
+        );
+      } catch (_) {
+        // تبقى الطلبات المحلية كما هي.
+      }
+    } else if (phone.isNotEmpty) {
+      // جهاز الزبون: طلباته هو فقط (بفلترة رقم الجوال).
+      try {
+        final rows =
+            await _fetch(Boxes.orders, {'customer_phone': phone});
+        orders = _mergeRows(Boxes.orders, rows);
+        items = await _pullOrderItems(
+          rows.map((row) => row['id']).whereType<String>().toList(),
+        );
+      } catch (_) {
+        // تبقى الطلبات المحلية كما هي.
+      }
+    }
+    return PullResult(
+      categories: categories,
+      products: products,
+      orders: orders,
+      orderItems: items,
+      configured: true,
+    );
+  }
+
+  /// يسحب أصناف طلبات معيّنة بمعرّفاتها؛ 0 بلا طلبات.
+  Future<int> _pullOrderItems(List<String> orderIds) async {
+    if (orderIds.isEmpty) return 0;
+    try {
+      final rows =
+          await _fetch(Boxes.orderItems, {'order_id': orderIds});
+      return _mergeRows(Boxes.orderItems, rows);
+    } catch (_) {
+      return 0;
+    }
   }
 }

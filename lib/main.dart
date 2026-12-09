@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:path_provider/path_provider.dart';
@@ -8,6 +10,7 @@ import 'core/customer_auth.dart';
 import 'core/hive_encryption.dart';
 import 'core/local_store.dart';
 import 'core/supabase_config.dart';
+import 'core/sync_service.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -48,5 +51,14 @@ Future<void> main() async {
   // جلسة المالك وجلسة الزبون مستقلتان؛ وAuthGate يقدّم المالك.
   await AuthService.instance.init();
   await CustomerAuthService.instance.init();
+  // سحب الكتالوج (والطلبات) من Supabase في الخلفية عند فتح
+  // التطبيق: بلا ربط أو بلا اتصال يعود السحب صفراً دون تعطّل.
+  // لا يُنتظر هنا حتى لا يؤخر فتح التطبيق؛ وشاشة الزبون تسحب
+  // أيضاً عند فتحها.
+  unawaited(
+    SyncService().pullAll(
+      customerPhone: CustomerAuthService.instance.customer?.phone,
+    ),
+  );
   runApp(const DukkanApp());
 }

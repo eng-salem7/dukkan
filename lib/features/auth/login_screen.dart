@@ -22,11 +22,13 @@ class _LoginScreenState extends State<LoginScreen> {
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
   final _confirmController = TextEditingController();
+  final _nameController = TextEditingController();
   final _auth = AuthService.instance;
   final _customerAuth = CustomerAuthService.instance;
   var _busy = false;
   var _obscure = true;
   var _customerMode = false;
+  var _registerMode = false;
   String? _error;
 
   /// هل نحتاج إنشاء حساب المالك الأول؟ (وضع محلي بلا أي حساب).
@@ -39,10 +41,41 @@ class _LoginScreenState extends State<LoginScreen> {
     _emailController.dispose();
     _passwordController.dispose();
     _confirmController.dispose();
+    _nameController.dispose();
     super.dispose();
   }
 
   Future<void> _submit() async {
+    // تسجيل زبون جديد بنفسه: الاسم + رقم الجوال + PIN يختاره.
+    if (_customerMode && _registerMode) {
+      final name = _nameController.text.trim();
+      final phone = _emailController.text.trim();
+      final pin = _passwordController.text;
+      if (pin != _confirmController.text) {
+        setState(() => _error = 'كلمتا المرور غير متطابقتين');
+        return;
+      }
+      setState(() {
+        _busy = true;
+        _error = null;
+      });
+      try {
+        final result = await _customerAuth.registerSelf(
+          name: name,
+          phone: phone,
+          pin: pin,
+        );
+        // عند النجاح يعيد AuthGate بناء الشاشة تلقائياً (ValueNotifier).
+        if (!result.isOk && mounted) {
+          setState(() => _error = result.error);
+        }
+      } finally {
+        if (mounted) {
+          setState(() => _busy = false);
+        }
+      }
+      return;
+    }
     // دخول الزبون برقم جواله وكلمة المرور (حسابه للطلب بالدين).
     if (_customerMode) {
       final phone = _emailController.text.trim();
@@ -190,7 +223,9 @@ class _LoginScreenState extends State<LoginScreen> {
                     needsSetup
                         ? 'إنشاء حساب المالك'
                         : _customerMode
-                            ? 'دخول الزبون'
+                            ? _registerMode
+                                ? 'تسجيل زبون جديد'
+                                : 'دخول الزبون'
                             : 'تسجيل الدخول',
                     style: Theme.of(context).textTheme.titleLarge,
                     textAlign: TextAlign.center,
@@ -201,8 +236,12 @@ class _LoginScreenState extends State<LoginScreen> {
                         ? 'هذه أول مرة على هذا الجهاز — أنشئ حساب مالك '
                             'الدكان (يُحفظ محلياً على جهازك فقط).'
                         : _customerMode
-                            ? 'ادخل برقم جوالك وكلمة المرور التي أعطاك '
-                                'إياها صاحب الدكان لتطلب بالدين.'
+                            ? _registerMode
+                                ? 'سجّل اسمك ورقم جوالك واختر كلمة مرور '
+                                    'من ٦ أحرف على الأقل لتتصفح المنتجات '
+                                    'وتطلب من جوالك.'
+                                : 'ادخل برقم جوالك وكلمة المرور التي أعطاك '
+                                    'إياها صاحب الدكان لتطلب بالدين.'
                             : _auth.mode == AuthMode.local
                                 ? 'وضع محلي — الحسابات على هذا الجهاز فقط.'
                                 : 'تسجيل دخول عبر Supabase.',
@@ -210,6 +249,17 @@ class _LoginScreenState extends State<LoginScreen> {
                     textAlign: TextAlign.center,
                   ),
                   const SizedBox(height: 20),
+                  if (_customerMode && _registerMode) ...[
+                    TextField(
+                      controller: _nameController,
+                      decoration: const InputDecoration(
+                        labelText: 'الاسم',
+                        prefixIcon: Icon(Icons.person),
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                   TextField(
                     controller: _emailController,
                     keyboardType: _customerMode
@@ -243,7 +293,8 @@ class _LoginScreenState extends State<LoginScreen> {
                       ),
                     ),
                   ),
-                  if (needsSetup && !_customerMode) ...[
+                  if ((needsSetup && !_customerMode) ||
+                      (_customerMode && _registerMode)) ...[
                     const SizedBox(height: 12),
                     TextField(
                       controller: _confirmController,
@@ -278,7 +329,9 @@ class _LoginScreenState extends State<LoginScreen> {
                             needsSetup
                                 ? 'إنشاء الحساب'
                                 : _customerMode
-                                    ? 'دخول الزبون'
+                                    ? _registerMode
+                                        ? 'تسجيل'
+                                        : 'دخول الزبون'
                                     : 'دخول',
                           ),
                   ),
@@ -293,6 +346,7 @@ class _LoginScreenState extends State<LoginScreen> {
                           ? null
                           : () => setState(() {
                                 _customerMode = !_customerMode;
+                                _registerMode = false;
                                 _error = null;
                               }),
                       child: Text(
@@ -300,6 +354,20 @@ class _LoginScreenState extends State<LoginScreen> {
                       ),
                     ),
                   if (!needsSetup && _customerMode)
+                    TextButton(
+                      onPressed: _busy
+                          ? null
+                          : () => setState(() {
+                                _registerMode = !_registerMode;
+                                _error = null;
+                              }),
+                      child: Text(
+                        _registerMode
+                            ? 'عندي حساب — دخول'
+                            : 'تسجيل جديد',
+                      ),
+                    ),
+                  if (!needsSetup && _customerMode && !_registerMode)
                     const Text(
                       'نسيت كلمة المرور؟ راجع صاحب الدكان ليعيّن لك '
                       'كلمة مرور جديدة.',

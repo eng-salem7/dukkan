@@ -12,6 +12,7 @@ import 'package:dukkan/core/local_store.dart';
 import 'package:dukkan/core/login_lockout.dart';
 import 'package:dukkan/core/models.dart';
 import 'package:dukkan/features/debts/debts_repository.dart';
+import 'package:dukkan/features/orders/orders_service.dart';
 import 'package:dukkan/features/pos/pos_service.dart';
 import 'package:dukkan/features/products/products_repository.dart';
 import 'package:flutter/material.dart';
@@ -135,7 +136,7 @@ void main() {
     expect(find.text('دكان — نقطة البيع'), findsNothing);
   });
 
-  testWidgets('إنشاء المالك من الشاشة يفتح التبويبات الأربعة', (tester) async {
+  testWidgets('إنشاء المالك من الشاشة يفتح التبويبات الستة', (tester) async {
     await tester.pumpWidget(const DukkanApp());
     await tester.pumpAndSettle();
     await tester.enterText(
@@ -155,6 +156,8 @@ void main() {
     expect(find.text('نقطة البيع'), findsWidgets);
     expect(find.text('الديون'), findsWidgets);
     expect(find.text('التقارير'), findsWidgets);
+    expect(find.text('الباركود'), findsWidgets);
+    expect(find.text('الطلبات'), findsWidgets);
     expect(find.textContaining('owner@dukkan.ye'), findsOneWidget);
     // بلا ربط Supabase تظهر رسالة الحالة ولا يتعطل التطبيق.
     expect(find.textContaining('لم يُربط Supabase بعد'), findsOneWidget);
@@ -218,29 +221,86 @@ void main() {
     await signInAsCustomerViaUi(tester);
     expect(find.text('حساب أحمد'), findsOneWidget);
     expect(find.text('دينك الحالي'), findsOneWidget);
-    expect(find.text('١٬٠٠٠ ر.ي.'), findsOneWidget);
+    // ١٬٠٠٠ ر.ي. في بطاقة الدين وفي سعر المنتج المعروض في الشبكة.
+    expect(find.text('١٬٠٠٠ ر.ي.'), findsWidgets);
     expect(find.text('مشترياتي'), findsOneWidget);
     expect(find.textContaining('المتبقي: ١٬٠٠٠ ر.ي.'), findsOneWidget);
   });
 
-  testWidgets('طلب الزبون بالدين يضيف إلى دينه', (tester) async {
+  testWidgets(
+      'طلب الزبون بالدين يُنشأ قيد الانتظار ولا يضيف إلى دينه '
+      'قبل تأكيد المالك', (tester) async {
     await tester.runAsync(() async => seedCustomer());
     await tester.pumpWidget(const DukkanApp());
     await tester.pumpAndSettle();
     await signInAsCustomerViaUi(tester);
     expect(find.text('سكر'), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const Key('order-add-prod-1')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('order-add-prod-1')));
     await tester.pump();
     expect(find.textContaining('الإجمالي:'), findsOneWidget);
+    // الطريقة الافتراضية توصيل وتحتاج عنواناً — اختر «بالدين».
+    await tester.ensureVisible(find.text('بالدين'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('بالدين'));
+    await tester.pump();
+    await tester.ensureVisible(find.byKey(const Key('confirm-order')));
+    await tester.pumpAndSettle();
     await runReal(
       tester,
       () async =>
           tester.tap(find.byKey(const Key('confirm-order'))),
-      waitFor: () => DebtsService().balanceOf('c1') == 1000,
+      waitFor: () => OrdersService().myOrders('777000111').isNotEmpty,
     );
     await tester.pumpAndSettle();
     expect(find.textContaining('تم إرسال طلبك'), findsOneWidget);
-    expect(find.text('١٬٠٠٠ ر.ي.'), findsOneWidget);
+    expect(find.text('قيد الانتظار'), findsOneWidget);
+    // الدين لا يُسجَّل إلا عند تأكيد المالك (انظر orders_service).
+    expect(DebtsService().balanceOf('c1'), 0);
+  });
+
+  testWidgets('المالك يؤكد طلب توصيل من تبويب الطلبات فيُخصم المخزون',
+      (tester) async {
+    await tester.runAsync(() async {
+      final customer = await seedCustomer();
+      final cart = Cart();
+      final product = ProductsRepository().findById('prod-1')!;
+      cart.add(product, qty: 2);
+      final created = await OrdersService().createOrder(
+        customer: customer,
+        cart: cart,
+        method: OrderMethod.delivery,
+        address: 'شارع حدة',
+      );
+      expect(created.isOk, isTrue);
+    });
+    // seedCustomer أنشأ حساب المالك أصلاً — فسجّل دخوله مباشرة
+    // بلا إنشاء جديد.
+    await tester.runAsync(() async {
+      final signedIn = await AuthService.instance.signIn(
+        email: 'owner@dukkan.ye',
+        password: 'owner123',
+      );
+      expect(signedIn.isOk, isTrue);
+    });
+    await tester.pumpWidget(const DukkanApp());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('الطلبات'));
+    await tester.pumpAndSettle();
+    expect(find.text('دكان — الطلبات'), findsOneWidget);
+    expect(find.text('أحمد'), findsOneWidget);
+    expect(find.text('قيد الانتظار'), findsOneWidget);
+    await runReal(
+      tester,
+      () async => tester
+          .tap(find.widgetWithText(FilledButton, 'تأكيد')),
+      waitFor: () =>
+          ProductsRepository().findById('prod-1')!.stock == 8,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('مؤكد'), findsOneWidget);
+    expect(find.text('قيد الانتظار'), findsNothing);
   });
 
   testWidgets('دخول الزبون بكلمة مرور خاطئة يظهر خطأ', (tester) async {
