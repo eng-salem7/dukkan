@@ -1,0 +1,208 @@
+// موافقة المالك على الزبائن المسجّلين ذاتياً (ترحيل 0005).
+// الزبون يسجّل نفسه من جواله، والمالك يوافق عليه من جهازه؛
+// بلا موافقة لا تصفح ولا طلب.
+// التحقق من PIN يبقى محلياً على جهاز الزبون فقط ولا يصل
+// السحابة أبداً — الموافقة بت مستقل عنه (is_approved).
+
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'auth_service.dart';
+import 'local_store.dart';
+import 'models.dart';
+import 'supabase_config.dart';
+import 'sync_service.dart';
+
+/// دالة فحص موافقة قابلة للحقن: تعيد true إن وافق المالك
+/// على رقم الجوال (تستدعي دالة check_customer_approval).
+typedef ApprovalChecker = Future<bool> Function(String phone);
+
+/// جالب طلبات انضمام معلّقة قابل للحقن: صفوف زبائن بلا موافقة
+/// من السحابة (المسجّلون من أجهزة الزبائن، owner_id فارغ).
+typedef PendingRequestsFetcher = Future<List<Map<String, dynamic>>>
+    Function();
+
+/// نتيجة موافقة/رفض: الزبون عند النجاح أو رسالة خطأ عربية.
+class ApprovalResult {
+  const ApprovalResult.ok(this.customer) : error = null;
+  const ApprovalResult.error(this.error) : customer = null;
+  final Customer? customer;
+  final String? error;
+  bool get isOk => error == null;
+}
+
+class CustomerApprovalService {
+  CustomerApprovalService({
+    LocalStore? store,
+    SyncService? sync,
+    this._client,
+    String? Function()? shopOwnerIdProvider,
+    ApprovalChecker? approvalChecker,
+    PendingRequestsFetcher? pendingFetcher,
+  })  : _store = store ?? LocalStore.instance,
+        _sync = sync ?? SyncService(store: store ?? LocalStore.instance),
+        _shopOwnerIdProviderOverride = shopOwnerIdProvider,
+        _approvalCheckerOverride = approvalChecker,
+        _pendingFetcherOverride = pendingFetcher;
+
+  final LocalStore _store;
+  final SyncService _sync;
+  final SupabaseClient? _client;
+  final String? Function()? _shopOwnerIdProviderOverride;
+  final ApprovalChecker? _approvalCheckerOverride;
+  final PendingRequestsFetcher? _pendingFetcherOverride;
+
+  SupabaseClient? get _supabase =>
+      _client ??
+      (SupabaseConfig.isConfigured ? Supabase.instance.client : null);
+
+  /// معرّف مالك الدكان لختم الزبون الموافق عليه؛ الافتراضي من
+  /// حساب المالك المسجّل على هذا الجهاز.
+  String? _shopOwnerId() {
+    final override = _shopOwnerIdProviderOverride;
+    if (override != null) return override();
+    return AuthService.instance.shopOwnerId;
+  }
+
+  /// يفحص موافقة المالك على زبون برقم جواله عبر دالة
+  /// check_customer_approval في Supabase.
+  /// بلا ربط أو بلا اتصال أو عند فشل الفحص يعيد القيمة
+  /// المحلية (isApproved) — فالوضع المحلي بلا موافقة من الخادم.
+  /// عند نجاح الفحص تُحدَّث القيمة المحلية لتطابق الخادم
+  /// (بلا مزامنة: القيمة المحلية لا تُدفع إلى السحابة).
+  Future<bool> checkApproval(Customer customer) async {
+    final approved = await _checkRemote(customer.phone);
+    if (approved == null) return customer.isApproved;
+    if (approved != customer.isApproved) {
+      final updated = customer.copyWith(isApproved: approved);
+      await _store.customers.put(updated.id, updated.toMap());
+    }
+    return approved;
+  }
+
+  /// فحص الموافقة عن بُعد؛ null عند غياب الربط أو فشل الاستدعاء.
+  Future<bool?> _checkRemote(String phone) async {
+    final checker = _approvalCheckerOverride;
+    if (checker != null) {
+      try {
+        return await checker(phone);
+      } catch (_) {
+        return null;
+      }
+    }
+    final client = _supabase;
+    if (client == null) return null;
+    try {
+      final result = await client.rpc(
+        'check_customer_approval',
+        params: {'phone': phone},
+      );
+      return result == true;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// طلبات الانضمام المعلّقة للمالك: زبائن مسجّلون ذاتياً
+  /// بلا موافقة، الأقدم أولاً.
+  /// تجمع مصدرين: المحلي (مسجّلون على هذا الجهاز بلا ربط)
+  /// ومن السحابة (مسجّلون من أجهزة الزبائن، owner_id فارغ).
+  /// صفوف السحابة لا تُدمج في صندوق الزبائن المحلي أبداً —
+  /// تجزئة PIN محلية فقط، ولا تُكتب فوق أي قيمة محلية بقيم
+  /// فارغة من السحابة. يُعاد حساب القائمة عند كل استدعاء.
+  Future<List<Customer>> pendingRequests() async {
+    final byId = <String, Customer>{};
+    for (final customer in _store
+        .readAll(Boxes.customers)
+        .map(Customer.fromMap)
+        .where((c) => !c.isApproved)) {
+      byId[customer.id] = customer;
+    }
+    for (final customer in await _fetchPendingRemote()) {
+      if (customer.isApproved) continue;
+      // المحلي أولاً عند تعارض المعرّف (قد يكون أحدث).
+      byId.putIfAbsent(customer.id, () => customer);
+    }
+    final requests = byId.values.toList()
+      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    return requests;
+  }
+
+  /// يجلب طلبات الانضمام من السحابة (المالك المصدّق فقط يراها
+  /// عبر سياسة owner_read_self_registered_customers).
+  /// بلا ربط أو بلا اتصال يعيد قائمة فارغة دون رمي استثناء.
+  Future<List<Customer>> _fetchPendingRemote() async {
+    final fetcher = _pendingFetcherOverride;
+    if (fetcher != null) {
+      final rows = await fetcher();
+      return rows.map(Customer.fromMap).toList();
+    }
+    final client = _supabase;
+    if (client == null) return [];
+    try {
+      final rows = await client
+          .from('customers')
+          .select()
+          .isFilter('owner_id', null)
+          .eq('is_approved', false);
+      return rows
+          .map((row) => Customer.fromMap(Map<String, dynamic>.from(row)))
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  /// موافقة المالك على طلب انضمام: تختم الزبون بمعرّف المالك
+  /// وتفعّله فيظهر في قائمة زبائن المالك كالمعتاد.
+  /// متصلاً: تحديث مباشر في Supabase (فشلُه يظهر فوراً برسالة
+  /// واضحة) ثم دمج الصف محلياً.
+  /// بلا ربط: موافقة محلية فقط تُدفع إلى السحابة عند توفر
+  /// الاتصال عبر طابور المزامنة (يختمها SyncService بمعرّف المالك).
+  Future<ApprovalResult> approveRequest(Customer request) async {
+    if (request.isApproved) return ApprovalResult.ok(request);
+    final approved = request.copyWith(isApproved: true);
+    final client = _supabase;
+    if (client == null) {
+      await _store.customers.put(approved.id, approved.toMap());
+      await _sync.recordAndTry(Boxes.customers, approved.id, 'upsert');
+      return ApprovalResult.ok(approved);
+    }
+    final ownerId = _shopOwnerId();
+    if (ownerId == null || ownerId.isEmpty) {
+      return const ApprovalResult.error(
+        'سجّل دخول المالك أولاً لتأكيد الموافقة',
+      );
+    }
+    try {
+      await client
+          .from('customers')
+          .update({'is_approved': true, 'owner_id': ownerId})
+          .eq('id', request.id);
+    } catch (_) {
+      return const ApprovalResult.error(
+        'تعذّرت الموافقة — تحقق من الاتصال وحاول مجدداً',
+      );
+    }
+    await _store.customers.put(approved.id, approved.toMap());
+    return ApprovalResult.ok(approved);
+  }
+
+  /// رفض طلب انضمام: يحذف الطلب من السحابة ومن المحلي.
+  /// متصلاً: حذف مباشر في Supabase (فشلُه يظهر فوراً).
+  /// بلا ربط: حذف محلي فقط وحذف معلّق في طابور المزامنة.
+  Future<ApprovalResult> rejectRequest(Customer request) async {
+    final client = _supabase;
+    if (client != null) {
+      try {
+        await client.from('customers').delete().eq('id', request.id);
+      } catch (_) {
+        return const ApprovalResult.error(
+          'تعذّر حذف الطلب — تحقق من الاتصال وحاول مجدداً',
+        );
+      }
+    } else {
+      await _sync.recordAndTry(Boxes.customers, request.id, 'delete');
+    }
+    await _store.customers.delete(request.id);
+    return ApprovalResult.ok(request);
+  }
+}

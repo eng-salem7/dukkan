@@ -2,6 +2,7 @@
 // رصيد كل زبون، تسديد جزئي أو كلي، وسجل حركات كل زبون بالتواريخ.
 
 import 'package:material_ui/material_ui.dart';
+import '../../core/customer_approval.dart';
 import '../../core/customer_auth.dart';
 import '../../core/receipt_data.dart';
 import '../../core/theme.dart';
@@ -22,8 +23,86 @@ class DebtsScreen extends StatefulWidget {
 class _DebtsScreenState extends State<DebtsScreen> {
   final _customersRepo = CustomersRepository();
   final _debts = DebtsService();
+  final _approval = CustomerApprovalService();
+
+  /// طلبات انضمام معلّقة (محلي + سحابة) — تُجلب عند فتح الشاشة.
+  var _pending = <Customer>[];
+  var _loadingPending = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadPending();
+  }
 
   void _refresh() => setState(() {});
+
+  /// يجلب طلبات الانضمام المعلّقة للمالك.
+  Future<void> _loadPending() async {
+    setState(() => _loadingPending = true);
+    final requests = await _approval.pendingRequests();
+    if (!mounted) return;
+    setState(() {
+      _pending = requests;
+      _loadingPending = false;
+    });
+  }
+
+  /// موافقة المالك على طلب انضمام: يختم الزبون بمعرّف المالك
+  /// فيظهر في قائمة الزبائن كالمعتاد.
+  Future<void> _approve(Customer request) async {
+    final result = await _approval.approveRequest(request);
+    if (!mounted) return;
+    if (!result.isOk) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(result.error!)),
+      );
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('تمت الموافقة على ${request.name}')),
+    );
+    await _loadPending();
+    _refresh();
+  }
+
+  /// رفض طلب انضمام: يحذف الطلب نهائياً بعد تأكيد.
+  Future<void> _reject(Customer request) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('رفض طلب الانضمام'),
+        content: Text(
+          'سيُحذف طلب ${request.name}'
+          '${request.phone.isNotEmpty ? ' (${request.phone})' : ''} '
+          'نهائياً.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('رفض وحذف'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final result = await _approval.rejectRequest(request);
+    if (!mounted) return;
+    if (!result.isOk) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(result.error!)),
+      );
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('تم رفض طلب ${request.name}')),
+    );
+    await _loadPending();
+  }
 
   Future<void> _addCustomer() async {
     final controller = TextEditingController();
@@ -150,6 +229,7 @@ class _DebtsScreenState extends State<DebtsScreen> {
             ],
           ),
         ),
+        _buildJoinRequestsSection(),
         Expanded(
           child: customers.isEmpty
               ? const Center(child: Text('لا توجد زبائن بعد'))
@@ -182,6 +262,78 @@ class _DebtsScreenState extends State<DebtsScreen> {
                 ),
         ),
       ],
+    );
+  }
+
+  /// قسم «طلبات انضمام»: زبائن سجّلوا أنفسهم من جوالاتهم
+  /// وينتظرون موافقة المالك (ترحيل 0005). يظهر دائماً أعلى
+  /// القائمة بعدد الطلبات المعلّقة، مع زري موافقة ورفض لكل طلب.
+  Widget _buildJoinRequestsSection() {
+    return Card(
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      color: AppColors.surfaceWarm,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'طلبات انضمام (${_pending.length})',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                ),
+                IconButton(
+                  icon: _loadingPending
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.refresh),
+                  tooltip: 'تحديث طلبات الانضمام',
+                  onPressed: _loadingPending ? null : _loadPending,
+                ),
+              ],
+            ),
+            if (_pending.isEmpty && !_loadingPending)
+              const Text('لا توجد طلبات انضمام معلّقة')
+            else
+              ..._pending.map(
+                (request) => ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(request.name),
+                  subtitle: Text(
+                    [
+                      if (request.phone.isNotEmpty) request.phone,
+                      'سجّل في ${formatDate(request.createdAt)}',
+                    ].join(' • '),
+                  ),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      TextButton(
+                        key: Key('approve-${request.id}'),
+                        onPressed: () => _approve(request),
+                        child: const Text('موافقة'),
+                      ),
+                      TextButton(
+                        key: Key('reject-${request.id}'),
+                        onPressed: () => _reject(request),
+                        child: const Text(
+                          'رفض',
+                          style: TextStyle(color: AppColors.danger),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }

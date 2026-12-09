@@ -154,7 +154,9 @@ class Customer {
     this.pinHash = '',
     this.pinSalt = '',
     this.isActive = true,
-  });
+    this.isApproved = true,
+    DateTime? createdAt,
+  }) : createdAt = createdAt ?? DateTime.now();
 
   final String id;
   final String name;
@@ -168,6 +170,16 @@ class Customer {
   /// false تعني الحساب معطّل ولا يستطيع الزبون الدخول.
   final bool isActive;
 
+  /// هل وافق المالك على انضمام هذا الزبون؟ (موافقة المالك —
+  /// ترحيل 0005). الزبون الذي أضافه المالك بنفسه موافق عليه
+  /// أصلاً؛ أما المسجّل ذاتياً فينتظر موافقة المالك فلا يتصفح
+  /// ولا يطلب قبلها. القيمة الافتراضية true للصفوف القديمة
+  /// (قبل عمود is_approved) ولزبائن المالك.
+  final bool isApproved;
+
+  /// تاريخ إنشاء السجل (تاريخ التسجيل — يظهر في طلبات الانضمام).
+  final DateTime createdAt;
+
   /// هل لهذا الزبون حساب دخول للطلب والشراء بالدين؟
   bool get hasAccount => pinHash.isNotEmpty;
 
@@ -178,6 +190,8 @@ class Customer {
     String? pinHash,
     String? pinSalt,
     bool? isActive,
+    bool? isApproved,
+    DateTime? createdAt,
   }) =>
       Customer(
         id: id,
@@ -187,6 +201,8 @@ class Customer {
         pinHash: pinHash ?? this.pinHash,
         pinSalt: pinSalt ?? this.pinSalt,
         isActive: isActive ?? this.isActive,
+        isApproved: isApproved ?? this.isApproved,
+        createdAt: createdAt ?? this.createdAt,
       );
 
   Map<String, dynamic> toMap() => {
@@ -197,6 +213,8 @@ class Customer {
         'pin_hash': pinHash,
         'pin_salt': pinSalt,
         'is_active': isActive,
+        'is_approved': isApproved,
+        'created_at': createdAt.toIso8601String(),
       };
 
   factory Customer.fromMap(Map<String, dynamic> map) => Customer(
@@ -207,6 +225,10 @@ class Customer {
         pinHash: map['pin_hash'] as String? ?? '',
         pinSalt: map['pin_salt'] as String? ?? '',
         isActive: map['is_active'] as bool? ?? true,
+        isApproved: map['is_approved'] as bool? ?? true,
+        createdAt: map['created_at'] == null
+            ? null
+            : DateTime.parse(map['created_at'] as String),
       );
 }
 

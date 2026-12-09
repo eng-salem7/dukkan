@@ -134,6 +134,9 @@ class CustomerAuthService {
       phone: cleanPhone,
       pinHash: hashPin(pin, salt),
       pinSalt: salt,
+      // غير موافق عليه بعد: ينتظر موافقة المالك من جهازه
+      // (ترحيل 0005) — فلا يتصفح ولا يطلب قبلها.
+      isApproved: false,
     );
     await _store.customers.put(customer.id, customer.toMap());
     await _sync.recordAndTry(Boxes.customers, customer.id, 'upsert');
@@ -271,6 +274,27 @@ class CustomerAuthService {
     final now = clockOverride?.call() ?? DateTime.now();
     if (now.difference(savedAt) > localSessionValidity) return null;
     return Customer.fromMap(Map<String, dynamic>.from(customerMap));
+  }
+
+  /// يعيد قراءة الزبون الحالي من الصندوق المحلي (بعد تحديث
+  /// خارجي لحالته، مثل موافقة المالك على انضمامه) ويحدّث
+  /// الإشعار والجلسة المحفوظة.
+  /// بلا تغيير لا يكتب شيئاً: كتابة Hive غير المتزامنة لا تكتمل
+  /// أبداً داخل منطقة FakeAsync في اختبارات الواجهة فتعلّقها.
+  Future<void> refreshCurrentCustomer() async {
+    final current = currentCustomer.value;
+    if (current == null) return;
+    final fresh = _findById(current.id);
+    if (fresh == null) return;
+    if (fresh.isApproved == current.isApproved &&
+        fresh.isActive == current.isActive &&
+        fresh.pinHash == current.pinHash &&
+        fresh.name == current.name &&
+        fresh.phone == current.phone) {
+      return;
+    }
+    currentCustomer.value = fresh;
+    await _saveCustomerSession(fresh);
   }
 
   /// تسجيل خروج الزبون (يمسح جلسة الزبون فقط).

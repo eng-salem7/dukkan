@@ -9,6 +9,7 @@
 
 import 'package:flutter/material.dart';
 import '../../core/cart.dart';
+import '../../core/customer_approval.dart';
 import '../../core/customer_auth.dart';
 import '../../core/formatting.dart';
 import '../../core/local_store.dart';
@@ -29,6 +30,7 @@ class CustomerHomeScreen extends StatefulWidget {
 
 class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
   final _customerAuth = CustomerAuthService.instance;
+  final _approval = CustomerApprovalService();
   final _debts = DebtsService();
   final _ordersService = OrdersService();
   final _productsRepo = ProductsRepository();
@@ -41,10 +43,18 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
   String? _message;
   var _syncing = false;
 
+  /// حالة موافقة المالك على هذا الزبون (ترحيل 0005):
+  /// null قبل أول فحص. تبدأ من القيمة المحلية ليعرض المحتوى
+  /// فوراً للموافق عليه، ويُعاد الفحص عبر الخادم عند كل فتح.
+  bool? _approved;
+  var _checkingApproval = false;
+
   @override
   void initState() {
     super.initState();
+    _approved = _customerAuth.customer?.isApproved;
     _pullCatalog();
+    _checkApproval();
   }
 
   @override
@@ -52,6 +62,22 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     _searchController.dispose();
     _addressController.dispose();
     super.dispose();
+  }
+
+  /// يعيد فحص موافقة المالك عبر الخادم عند كل فتح للشاشة؛
+  /// بلا ربط أو بلا اتصال يبقى الحكم المحلي. عند تغيّر الحالة
+  /// يُحدَّث الزبون الحالي (إشعار وجلسة) لتعكسها الشاشة.
+  Future<void> _checkApproval() async {
+    final customer = _customerAuth.customer;
+    if (customer == null) return;
+    setState(() => _checkingApproval = true);
+    final approved = await _approval.checkApproval(customer);
+    await _customerAuth.refreshCurrentCustomer();
+    if (!mounted) return;
+    setState(() {
+      _checkingApproval = false;
+      _approved = approved;
+    });
   }
 
   /// يسحب الكتالوج (وطلبات الزبون) عند فتح الشاشة — فجوال الزبون
@@ -66,6 +92,12 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     } finally {
       if (mounted) setState(() => _syncing = false);
     }
+  }
+
+  /// تحديث الشاشة: سحب الكتالوج وإعادة فحص الموافقة.
+  Future<void> _refresh() async {
+    await _pullCatalog();
+    await _checkApproval();
   }
 
   List<Sale> get _mySales {
@@ -118,6 +150,11 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
         body: Center(child: CircularProgressIndicator()),
       );
     }
+    // بلا موافقة المالك: شاشة انتظار فقط، بلا تصفح ولا طلب.
+    final approved = _approved ?? customer.isApproved;
+    if (!approved) {
+      return _waitingScreen(customer);
+    }
     final balance = _debts.balanceOf(customer.id);
     final categories = _productsRepo.listCategories();
     final allProducts = _productsRepo.search(_query);
@@ -147,7 +184,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                   )
                 : const Icon(Icons.refresh),
             tooltip: 'تحديث المنتجات والطلبات',
-            onPressed: _syncing ? null : _pullCatalog,
+            onPressed: _syncing ? null : _refresh,
           ),
           IconButton(
             icon: const Icon(Icons.logout),
@@ -445,6 +482,64 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                 );
               }),
           ],
+        ),
+      ),
+    );
+  }
+
+  /// شاشة انتظار الموافقة: يراها الزبون المسجّل ذاتياً قبل أن
+  /// يوافق عليه المالك؛ بلا تصفح ولا طلب ولا دين ولا مشتريات.
+  Widget _waitingScreen(Customer customer) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Text('حساب ${customer.name}'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.logout),
+            tooltip: 'تسجيل الخروج',
+            onPressed: _signOut,
+          ),
+        ],
+      ),
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(AppSpacing.lg),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.hourglass_top,
+                size: 56,
+                color: AppColors.gold,
+              ),
+              const SizedBox(height: AppSpacing.lg),
+              const Text(
+                'بانتظار موافقة صاحب الدكان',
+                style: TextStyle(
+                  fontSize: AppTextSizes.titleMedium,
+                  fontWeight: FontWeight.w600,
+                ),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              Text(
+                'سجّلت باسم ${customer.name} ورقم ${customer.phone} — '
+                'سيظهر لك التصفح والطلب بعد أن يوافق صاحب الدكان '
+                'على انضمامك.',
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: AppSpacing.lg),
+              if (_checkingApproval)
+                const CircularProgressIndicator()
+              else
+                FilledButton.icon(
+                  key: const Key('recheck-approval'),
+                  onPressed: _checkApproval,
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('تحقق من الموافقة'),
+                ),
+            ],
+          ),
         ),
       ),
     );

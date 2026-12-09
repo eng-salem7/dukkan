@@ -87,12 +87,20 @@ class OrdersService {
   /// ينشئ طلباً بحالة «قيد الانتظار» من السلة.
   /// التوصيل يحتاج عنواناً؛ والمخزون يُتحقق محلياً قبل الحفظ
   /// (بلا خصم هنا — الخصم عند تأكيد المالك).
+  /// لا طلب قبل موافقة المالك على انضمام الزبون (ترحيل 0005)؛
+  /// وقاعدة البيانات ترفض الطلب أيضاً من زبون غير موافق عليه
+  /// حتى لو تجاوز أحدهم واجهة التطبيق.
   Future<OrderResult> createOrder({
     required Customer customer,
     required Cart cart,
     required OrderMethod method,
     String address = '',
   }) async {
+    if (!customer.isApproved) {
+      return const OrderResult.error(
+        'بانتظار موافقة صاحب الدكان على حسابك — لا يمكنك الطلب بعد',
+      );
+    }
     if (cart.isEmpty) {
       return const OrderResult.error('السلة فارغة — أضف منتجات أولاً');
     }

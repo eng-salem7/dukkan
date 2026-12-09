@@ -329,4 +329,72 @@ void main() {
     expect(find.textContaining('بيانات الدخول غير صحيحة'), findsOneWidget);
     expect(find.text('حساب أحمد'), findsNothing);
   });
+
+  testWidgets('الزبون غير الموافق عليه يرى شاشة انتظار بلا تصفح',
+      (tester) async {
+    await tester.runAsync(() async {
+      await LocalAuthStore().createUser(
+        email: 'owner@dukkan.ye',
+        password: 'owner123',
+      );
+      // التسجيل عبر النسخة الوحيدة: واجهة التطبيق تستمع إليها.
+      await CustomerAuthService.instance.registerSelf(
+        name: 'أحمد',
+        phone: '777000111',
+        pin: '123456',
+      );
+    });
+    await tester.pumpWidget(const DukkanApp());
+    await tester.pumpAndSettle();
+    expect(find.text('حساب أحمد'), findsOneWidget);
+    expect(find.text('بانتظار موافقة صاحب الدكان'), findsOneWidget);
+    expect(find.text('تحقق من الموافقة'), findsOneWidget);
+    expect(find.text('تصفح المنتجات'), findsNothing);
+    expect(find.text('دينك الحالي'), findsNothing);
+  });
+
+  testWidgets('المالك يوافق على طلب انضمام من شاشة الديون',
+      (tester) async {
+    await tester.runAsync(() async {
+      await LocalAuthStore().createUser(
+        email: 'owner@dukkan.ye',
+        password: 'owner123',
+      );
+      // التسجيل عبر النسخة الوحيدة: واجهة التطبيق تستمع إليها.
+      await CustomerAuthService.instance.registerSelf(
+        name: 'أحمد',
+        phone: '777000111',
+        pin: '123456',
+      );
+      await CustomerAuthService.instance.signOut();
+    });
+    await tester.runAsync(() async {
+      // حساب المالك أُنشئ أعلاه — فسجّل دخوله مباشرة بلا إنشاء جديد.
+      final signedIn = await AuthService.instance.signIn(
+        email: 'owner@dukkan.ye',
+        password: 'owner123',
+      );
+      expect(signedIn.isOk, isTrue);
+    });
+    await tester.pumpWidget(const DukkanApp());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('الديون'));
+    await tester.pumpAndSettle();
+    expect(find.text('طلبات انضمام (1)'), findsOneWidget);
+    expect(find.text('أحمد'), findsWidgets);
+    await runReal(
+      tester,
+      // شاشة الديون من مكتبة material_ui (فئة TextButton مختلفة)،
+      // فالضغط على نص الزر نفسه بدل البحث عن نوعه.
+      () async => tester.tap(find.text('موافقة')),
+      waitFor: () => CustomersRepository()
+          .listCustomers()
+          .firstWhere((c) => c.phone == '777000111')
+          .isApproved,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('طلبات انضمام (0)'), findsOneWidget);
+    // والزبون الموافق عليه يظهر في قائمة زبائن المالك.
+    expect(find.text('أحمد'), findsOneWidget);
+  });
 }
