@@ -97,6 +97,13 @@
 - `admin_update_shops`: المدير يغيّر حالة الدكان فقط
   (`pending`/`approved`/`rejected`).
 - لا إدخال عبر API أبداً: الدكان يُنشأ عبر `request_shop()` فقط.
+- **منح الجدول (إصلاح 9 ديسمبر 2026):** الترحيل يمنح
+  المصدّقين `select, update` على `shops` — فالسياسات وحدها
+  لا تكفي بلا منح على مستوى الجدول (كما في 0002 و0004)،
+  وبلا هذا المنح تفشل قراءة الدكاكين وتحديث حالتها من
+  التطبيق بـ `permission denied` (قائمة الدكاكين للمدير،
+  وتحديث الحالة، وإعادة قراءة الدكان بعد `request_shop`).
+  الإدخال والحذف غير ممنوحين عمداً.
 
 ### سياسات المجهول (مقيّدة بالدكان المعتمد)
 
@@ -362,6 +369,16 @@ select public.check_shop_code('DK-0001');
 -- المتوقع: approved
 select public.check_shop_code('DK-9999');
 -- المتوقع: not_found
+
+-- 7. منح جدول shops للمصدّقين (إصلاح 9 ديسمبر 2026):
+select grantee, privilege_type
+from information_schema.role_table_grants
+where table_schema = 'public' and table_name = 'shops'
+  and grantee = 'authenticated'
+order by privilege_type;
+-- المتوقع: صفان: SELECT وUPDATE. بلا هذا المنح تفشل قراءة
+-- الدكاكين وتحديث حالتها من التطبيق بـ permission denied
+-- رغم وجود سياسات RLS.
 ```
 
 ## ما يحتاج اختباراً على أجهزة حقيقية (بعد APK جديد)

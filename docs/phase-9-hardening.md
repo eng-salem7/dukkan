@@ -22,9 +22,12 @@ GitHub ولا بناء APK ولا ترحيل حي في هذه المرحلة.
 - **حارس الترتيب:** يرفض الترحيل التطبيق قبل ترحيل 0006
   (جدول `shops` غير موجود)، لأن القيد يفترض تعبئة `shop_id`
   من 0006.
-- **تعبئة أمان:** أي صفوف زبائن بلا `shop_id` (مثلاً من APK
-  قديم بعد تطبيق 0006) تُعبَّأ بدكان سالم (`DK-0001`)؛ وإن
-  لم يوجد الدكان يرفض الترحيل.
+- **تعبئة أمان (موسّعة في إصلاح 9 ديسمبر 2026):** أي صفوف
+  بلا `shop_id` (مثلاً من APK قديم بعد تطبيق 0006) تُعبَّأ
+  بدكان سالم (`DK-0001`) — وتشمل الجداول الخمسة كلها
+  (`products` و`categories` و`customers` و`orders` و`sales`)
+  لا الزبائن وحدهم؛ فصف بلا `shop_id` في أي جدول يختفي عن
+  مالكه تحت سياسات 0006. وإن لم يوجد الدكان يرفض الترحيل.
 - **معالجة التكرارات الحالية داخل الترحيل نفسه، قبل إنشاء
   القيد** — بلا حذف بلا أرشفة:
   - لكل `(shop_id, جوال منظّف غير فارغ)` مكرر يُحتفظ بأقدم
@@ -36,7 +39,11 @@ GitHub ولا بناء APK ولا ترحيل حي في هذه المرحلة.
     `customers_duplicates` (مع `merged_into` = الصف
     المحتفَظ به، و`duplicate_reason =
     'duplicate_phone_in_shop'`، و`archived_at`)، ثم تُحذف
-    من `customers`.
+    من `customers`. وإدخال الأرشيف null-safe بـ `coalesce`
+    (إصلاح 9 ديسمبر 2026): فحص حي أظهر أن `name` في
+    `customers` ليست `NOT NULL` رغم 0001، وصف مكرر باسم
+    فارغ كان سيُسقط الترحيل عند إدخاله في عمود أرشيف
+    `NOT NULL`.
   - الطلبات بلا `customer_id` (مربوطة بالجوال فقط) لا تحتاج
     دمجاً.
   - جدول الأرشيف محمي بـ RLS لمالك الدكان نفسه فقط
@@ -309,8 +316,12 @@ from public.customers_duplicates
 order by archived_at desc;
 -- المتوقع: صف لكل زبون مكرر أُرشف (أو صفر صفوف إن لم يوجد تكرار أصلاً).
 
--- 4. كل الزبائن في دكان (المتوقع: 0):
+-- 4. كل الصفوف في دكان (المتوقع: 0 في كل منها):
+select count(*) from public.products where shop_id is null;
+select count(*) from public.categories where shop_id is null;
 select count(*) from public.customers where shop_id is null;
+select count(*) from public.orders where shop_id is null;
+select count(*) from public.sales where shop_id is null;
 
 -- 5. دالة التحقق وعمود الإغلاق والمحفّزات موجودة:
 select proname from pg_proc

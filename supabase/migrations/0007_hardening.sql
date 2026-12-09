@@ -30,6 +30,26 @@
 --    فتبقى مربوطة بالجوال لا بالصف، فلا تحتاج دمجاً.
 -- 4. الجوال الفارغ ('') مستثنى من القيد الجزئي، فيجوز وجود
 --    زبائن دفتر بلا جوال في الدكان نفسه.
+--
+-- إصلاحات 9 ديسمبر 2026 (بعد فشل تطبيق حي):
+-- أ. القسم 2 يعبّئ الآن الجداول الخمسة بلا shop_id
+--    (products وcategories وcustomers وorders وsales) لا
+--    الزبائن وحدهم: فصف بلا shop_id يختفي عن مالكه تحت
+--    سياسات 0006.
+-- ب. إدخال الأرشيف في القسم 3ب صار null-safe بـ coalesce
+--    (name وphone وnotes وpin_hash وpin_salt وis_active
+--    وis_approved): فحص حي أظهر أن name في customers ليست
+--    NOT NULL رغم 0001، وصف مكرر باسم فارغ كان سيُسقط
+--    الترحيل عند إدخاله في عمود أرشيف NOT NULL.
+-- ج. أُعيد تدقيق كل عبارة في هذا الترحيل ضد مخطط 0001–0006
+--    (الأعمدة الحقيقية: sales.total_yer وsale_items.qty و
+--    price_snapshot وغيرها): لا إشارة فيه إلى جداول
+--    expenses أو memberships أو debts أو payments، ولا إلى
+--    أعمدة sales.total_amount أو products.price، ولا إلى
+--    profiles بالاسم المستعار p — فخطأ التطبيق الحي
+--    `column p.is_admin does not exist` لا يمكن أن يصدر عن
+--    هذا الملف، والمحتوى المطبَّق حياً حينها كان مختلفاً
+--    عنه (مسودة قديمة على الأرجح).
 
 -- ============================================================
 -- 1. حارس الترتيب: ترحيل 0006 أولاً
@@ -47,9 +67,12 @@ begin
 end $$;
 
 -- ============================================================
--- 2. تعبئة أي صفوف زبائن بلا shop_id بدكان سالم (DK-0001)
+-- 2. تعبئة أي صفوف بلا shop_id بدكان سالم (DK-0001)
 -- ترحيل 0006 عبّأ كل الصفوف أصلاً؛ وهذه خطوة أمان لصفوف
--- سُجّلت من APK قديم بعد تطبيقه وقبل تطبيق هذا الترحيل.
+-- سُجّلت من APK قديم بعد تطبيقه وقبل تطبيق هذا الترحيل —
+-- وتشمل الجداول الخمسة كلها لا الزبائن وحدهم (إصلاح 9 ديسمبر
+-- 2026): فصف بلا shop_id في أي جدول يختفي عن مالكه تحت
+-- سياسات 0006 (shop_id = my_shop_id()) وإن وُجدت بياناته.
 -- ============================================================
 do $$
 declare
@@ -61,7 +84,19 @@ begin
   if salem_shop_id is null then
     raise exception 'migration 0007: shop DK-0001 not found (migration 0006 incomplete?)';
   end if;
+  update public.products
+    set shop_id = salem_shop_id
+    where shop_id is null;
+  update public.categories
+    set shop_id = salem_shop_id
+    where shop_id is null;
   update public.customers
+    set shop_id = salem_shop_id
+    where shop_id is null;
+  update public.orders
+    set shop_id = salem_shop_id
+    where shop_id is null;
+  update public.sales
     set shop_id = salem_shop_id
     where shop_id is null;
 end $$;
@@ -150,15 +185,23 @@ begin
       update public.orders
         set customer_id = keep_id
         where customer_id = dup_id;
-      -- أرشفة الصف المكرر كاملاً قبل حذفه.
+      -- أرشفة الصف المكرر كاملاً قبل حذفه. coalesce هنا
+      -- حماية من أعمدة قابلة للفراغ في قاعدة البيانات الحية
+      -- (أظهر فحص حي أن name في customers ليست NOT NULL رغم
+      -- 0001): فصف مكرر باسم فارغ كان سيُسقط الترحيل كله
+      -- عند إدخاله في عمود أرشيف NOT NULL.
       insert into public.customers_duplicates (
         id, shop_id, name, phone, notes, pin_hash, pin_salt,
         is_active, is_approved, owner_id, created_at,
         merged_into, duplicate_reason
       )
       select
-        id, shop_id, name, phone, notes, pin_hash, pin_salt,
-        is_active, is_approved, owner_id, created_at,
+        id, shop_id,
+        coalesce(name, ''), coalesce(phone, ''),
+        coalesce(notes, ''), coalesce(pin_hash, ''),
+        coalesce(pin_salt, ''),
+        coalesce(is_active, true), coalesce(is_approved, false),
+        owner_id, created_at,
         keep_id, 'duplicate_phone_in_shop'
       from public.customers
       where id = dup_id;

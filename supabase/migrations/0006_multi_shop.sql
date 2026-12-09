@@ -22,6 +22,19 @@
 --    سياسة admin_update_shops؛ والتطبيق يرسل حالة الدكان فقط.
 -- 5. دالة request_shop تعيد معرّف دكان موجود (بانتظار أو معتمد)
 --    للمالك نفسه إن وجد — لا تكشف دكاكين الآخرين.
+--
+-- إصلاحات 9 ديسمبر 2026 (بعد فشل تطبيق حي):
+-- أ. أُضيف منح select, update على جدول shops للمصدّقين
+--    (القسم 1): كان غائباً، فقراءة الدكاكين وتحديث حالتها
+--    من التطبيق كانت ستفشل بـ permission denied رغم السياسات.
+-- ب. أُعيد تدقيق كل عبارة في هذا الترحيل ضد مخطط 0001–0005
+--    (الجداول التسعة والأعمدة الحقيقية: products.price_yer
+--    وsales.total_yer وغيرهما): لا إشارة فيه إلى جداول
+--    expenses أو memberships أو debts أو payments، ولا إلى
+--    أعمدة products.price أو sales.total_amount — فخطأ
+--    التطبيق الحي `relation "public.expenses" does not exist`
+--    لا يمكن أن يصدر عن هذا الملف، والمحتوى المطبَّق حياً
+--    حينها كان مختلفاً عنه (مسودة قديمة على الأرجح).
 
 -- ============================================================
 -- 1. جدول الدكاكين + متسلسلة الرموز
@@ -41,6 +54,17 @@ create table if not exists public.shops (
 create index if not exists shops_owner_idx on public.shops (owner_id);
 create index if not exists shops_status_idx on public.shops (status);
 alter table public.shops enable row level security;
+
+-- منح المصدّقين على جدول shops: السياسات وحدها لا تكفي بلا
+-- منح على مستوى الجدول (كما في 0002 و0004)؛ فبلا هذا المنح
+-- تفشل قراءة الدكاكين وتحديث حالتها من التطبيق بـ
+-- permission denied (قائمة الدكاكين للمدير في
+-- ShopService.listShops، وتحديث الحالة في setShopStatus،
+-- وإعادة قراءة الدكان بعد request_shop). الإدخال والحذف
+-- غير ممنوحين عمداً: الدكان يُنشأ عبر دالة request_shop()
+-- فقط، ولا حذف للدكاكين عبر API.
+-- (إصلاح 9 ديسمبر 2026: المنح كان غائباً في النسخة الأولى.)
+grant select, update on public.shops to authenticated;
 
 -- متسلسلة رموز الدكاكين الجديدة: تبدأ من 2 لأن DK-0001
 -- محجوز لدكان سالم الحالي (القسم 3).
