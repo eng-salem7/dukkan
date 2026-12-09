@@ -3,6 +3,10 @@
 // وتنبيه نقص المخزون بقائمة منفصلة وشارة واضحة.
 // المنتج له صورة (كاميرا أو معرض، تُحفظ محلياً) ووصف
 // وسعر شراء اختياري.
+// نموذج الإضافة: الحقول الضرورية أولاً (الاسم والسعر والباركود
+// — وبجانب الباركود زر مسح)، ثم المخزون والوحدة والتصنيف،
+// والتفاصيل الثانوية (الوصف وسعر الشراء وحد التنبيه) في قسم
+// قابل للطي حتى لا تطول خطوة الإضافة.
 
 import 'dart:io';
 
@@ -13,8 +17,11 @@ import '../../app.dart';
 import '../../core/formatting.dart';
 import '../../core/local_store.dart';
 import '../../core/models.dart';
+import '../../core/theme.dart';
 import '../../core/product_image_store.dart';
 import '../../core/product_image_sync.dart';
+import '../../core/sync_service.dart';
+import '../barcode/barcode_scanner_screen.dart';
 import 'product_image.dart';
 import 'products_repository.dart';
 
@@ -40,6 +47,58 @@ class _ProductsScreenState extends State<ProductsScreen> {
   }
 
   void _refresh() => setState(() {});
+
+  /// ينظّف صور Storage اليتيمة (المرحلة 9): بعد حوار تأكيد،
+  /// يسحب أحدث كتالوج أولاً حتى تكون المقارنة كاملة، ثم
+  /// يحذف من الحاوية ملفات الصور غير المرتبطة بأي منتج
+  /// حالي فقط، ويعرض عدد المحذوفات. بلا ربط أو بلا اتصال
+  /// يعرض رسالة خطأ ولا يُحذف شيء.
+  Future<void> _cleanupOrphanedImages() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('تنظيف صور غير مستخدمة'),
+        content: const Text(
+          'سيتم حذف ملفات الصور في التخزين السحابي غير المرتبطة '
+          'بأي منتج حالي (مثل صور منتجات حُذفت). صور المنتجات '
+          'الحالية لا تُمسّ أبداً.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('تنظيف'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    // سحب أحدث كتالوج أولاً حتى تكون مقارنة التنظيف كاملة
+    // (بلا اتصال يبقى الكتالوج المحلي كما هو، والتنظيف نفسه
+    // يفشل بأمان بلا حذف إن تعذّر سرد الحاوية).
+    try {
+      await SyncService().pullAll();
+    } catch (_) {
+      // يمضي التنظيف بمحاولته؛ وفشله يعرض رسالته الخاصة.
+    }
+    final result = await ProductImageSync().cleanupOrphanedImages();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          result.isOk
+              ? result.deletedCount == 0
+                  ? 'لا توجد صور غير مستخدمة'
+                  : 'تم حذف ${result.deletedCount} صورة غير مستخدمة'
+              : result.error ?? 'تعذّر التنظيف',
+        ),
+      ),
+    );
+    _refresh();
+  }
 
   List<Product> get _visible {
     var items = _repo.search(_query);
@@ -162,6 +221,20 @@ class _ProductsScreenState extends State<ProductsScreen> {
             return const ProductImageThumbnail(imagePath: '', size: 72);
           }
 
+          /// يمسح باركود بالكاميرا ويملأ حقل الباركود بنتيجته؛
+          /// الإلغاء يترك الحقل كما هو.
+          Future<void> scanBarcode() async {
+            final code = await Navigator.push<String>(
+              context,
+              MaterialPageRoute(
+                builder: (_) => const BarcodeScannerScreen(),
+              ),
+            );
+            if (code != null && code.trim().isNotEmpty) {
+              setDialogState(() => barcodeController.text = code.trim());
+            }
+          }
+
           return AlertDialog(
           title: Text(existing == null ? 'إضافة منتج' : 'تعديل منتج'),
           content: SingleChildScrollView(
@@ -203,35 +276,47 @@ class _ProductsScreenState extends State<ProductsScreen> {
                     ),
                   ],
                 ),
+                // الحقول الضرورية أولاً: الاسم والسعر والباركود
+                // (وبجانب الباركود زر مسح).
                 TextField(
+                  key: const Key('product-form-name'),
                   controller: nameController,
                   decoration: const InputDecoration(labelText: 'اسم المنتج'),
                 ),
                 TextField(
-                  controller: descriptionController,
-                  maxLines: 3,
-                  decoration: const InputDecoration(
-                    labelText: 'الوصف (اختياري)',
-                  ),
-                ),
-                TextField(
+                  key: const Key('product-form-price'),
                   controller: priceController,
                   keyboardType: TextInputType.number,
                   decoration:
                       const InputDecoration(labelText: 'السعر (ريال يمني)'),
                 ),
-                TextField(
-                  controller: costPriceController,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'سعر الشراء / التكلفة (اختياري)',
-                  ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        key: const Key('product-form-barcode'),
+                        controller: barcodeController,
+                        keyboardType: TextInputType.number,
+                        decoration: const InputDecoration(
+                          labelText: 'الباركود (اختياري)',
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      key: const Key('product-form-scan'),
+                      icon: const Icon(Icons.qr_code_scanner),
+                      tooltip: 'مسح باركود',
+                      onPressed: scanBarcode,
+                    ),
+                  ],
                 ),
                 TextField(
-                  controller: barcodeController,
+                  key: const Key('product-form-stock'),
+                  controller: stockController,
                   keyboardType: TextInputType.number,
-                  decoration:
-                      const InputDecoration(labelText: 'الباركود (اختياري)'),
+                  decoration: const InputDecoration(
+                    labelText: 'الكمية في المخزون',
+                  ),
                 ),
                 DropdownButtonFormField<String>(
                   initialValue: _units.contains(unit) ? unit : _units.first,
@@ -256,18 +341,37 @@ class _ProductsScreenState extends State<ProductsScreen> {
                       () => categoryId = value ?? categories.first.id,
                     ),
                   ),
-                TextField(
-                  controller: stockController,
-                  keyboardType: TextInputType.number,
-                  decoration:
-                      const InputDecoration(labelText: 'الكمية في المخزون'),
-                ),
-                TextField(
-                  controller: thresholdController,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'حد التنبيه عند نقص المخزون',
+                // التفاصيل الثانوية مطوية افتراضياً: الوصف وسعر
+                // الشراء وحد التنبيه — لا تعيق الإضافة السريعة.
+                ExpansionTile(
+                  key: const Key('product-form-extras'),
+                  title: const Text(
+                    'تفاصيل إضافية (اختياري)',
+                    style: TextStyle(fontSize: AppTextSizes.bodyMedium),
                   ),
+                  children: [
+                    TextField(
+                      controller: descriptionController,
+                      maxLines: 3,
+                      decoration: const InputDecoration(
+                        labelText: 'الوصف (اختياري)',
+                      ),
+                    ),
+                    TextField(
+                      controller: costPriceController,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'سعر الشراء / التكلفة (اختياري)',
+                      ),
+                    ),
+                    TextField(
+                      controller: thresholdController,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'حد التنبيه عند نقص المخزون',
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -278,6 +382,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
               child: const Text('إلغاء'),
             ),
             FilledButton(
+              key: const Key('product-form-save'),
               onPressed: () async {
                 final name = nameController.text.trim();
                 final price = parseAmount(priceController.text);
@@ -442,7 +547,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.all(12),
+          padding: const EdgeInsets.all(AppSpacing.md),
           child: Column(
             children: [
               TextField(
@@ -472,10 +577,20 @@ class _ProductsScreenState extends State<ProductsScreen> {
                       label: const Text('إضافة منتج'),
                     ),
                   TextButton.icon(
-                      onPressed: _addCategory,
-                      icon: const Icon(Icons.category),
-                      label: const Text('تصنيف جديد'),
-                    ),
+                    onPressed: _addCategory,
+                    icon: const Icon(Icons.category),
+                    label: const Text('تصنيف جديد'),
+                  ),
+                ],
+              ),
+              Row(
+                children: [
+                  const Spacer(),
+                  TextButton.icon(
+                    onPressed: _cleanupOrphanedImages,
+                    icon: const Icon(Icons.cleaning_services_outlined),
+                    label: const Text('تنظيف صور غير مستخدمة'),
+                  ),
                 ],
               ),
             ],

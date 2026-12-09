@@ -23,21 +23,32 @@ extension DebtKindX on DebtKind {
 }
 
 class Category {
-  Category({required this.id, required this.name, this.sortOrder = 0});
+  Category({
+    required this.id,
+    required this.name,
+    this.sortOrder = 0,
+    this.shopId = '',
+  });
   final String id;
   final String name;
   final int sortOrder;
+
+  /// معرّف الدكان الذي تنتمي إليه الفئة (المرحلة 8 — دكاكين
+  /// متعددة). فارغ للصفوف المحلية القديمة قبل نطاق الدكان.
+  final String shopId;
 
   Map<String, dynamic> toMap() => {
         'id': id,
         'name': name,
         'sort_order': sortOrder,
+        'shop_id': shopId,
       };
 
   factory Category.fromMap(Map<String, dynamic> map) => Category(
         id: map['id'] as String,
         name: map['name'] as String,
         sortOrder: (map['sort_order'] as num?)?.toInt() ?? 0,
+        shopId: map['shop_id'] as String? ?? '',
       );
 }
 
@@ -55,6 +66,7 @@ class Product {
     this.imagePath = '',
     this.description = '',
     this.costPrice,
+    this.shopId = '',
   });
 
   final String id;
@@ -80,6 +92,11 @@ class Product {
   /// سعر الشراء/التكلفة اختياري (للمقارنة مع سعر البيع).
   final double? costPrice;
 
+  /// معرّف الدكان الذي ينتمي إليه المنتج (المرحلة 8).
+  /// لا يصل سعر الشراء إلى أجهزة الزبائن أبداً: الكتالوج
+  /// المسحوب عبر get_shop_catalog يستثنيه من الخادم.
+  final String shopId;
+
   /// هل للمنتج صورة محفوظة؟
   bool get hasImage => imagePath.isNotEmpty;
 
@@ -98,6 +115,7 @@ class Product {
     String? imagePath,
     String? description,
     double? costPrice,
+    String? shopId,
   }) =>
       Product(
         id: id,
@@ -112,6 +130,7 @@ class Product {
         imagePath: imagePath ?? this.imagePath,
         description: description ?? this.description,
         costPrice: costPrice ?? this.costPrice,
+        shopId: shopId ?? this.shopId,
       );
 
   Map<String, dynamic> toMap() => {
@@ -127,6 +146,7 @@ class Product {
         'image_path': imagePath,
         'description': description,
         'cost_price': costPrice,
+        'shop_id': shopId,
       };
 
   factory Product.fromMap(Map<String, dynamic> map) => Product(
@@ -142,6 +162,7 @@ class Product {
         imagePath: map['image_path'] as String? ?? '',
         description: map['description'] as String? ?? '',
         costPrice: (map['cost_price'] as num?)?.toDouble(),
+        shopId: map['shop_id'] as String? ?? '',
       );
 }
 
@@ -155,6 +176,7 @@ class Customer {
     this.pinSalt = '',
     this.isActive = true,
     this.isApproved = true,
+    this.shopId = '',
     DateTime? createdAt,
   }) : createdAt = createdAt ?? DateTime.now();
 
@@ -177,6 +199,10 @@ class Customer {
   /// (قبل عمود is_approved) ولزبائن المالك.
   final bool isApproved;
 
+  /// معرّف الدكان الذي ينتمي إليه الزبون (المرحلة 8): التسجيل
+  /// الذاتي والموافقة عليه يتمّان داخل هذا الدكان فقط.
+  final String shopId;
+
   /// تاريخ إنشاء السجل (تاريخ التسجيل — يظهر في طلبات الانضمام).
   final DateTime createdAt;
 
@@ -191,6 +217,7 @@ class Customer {
     String? pinSalt,
     bool? isActive,
     bool? isApproved,
+    String? shopId,
     DateTime? createdAt,
   }) =>
       Customer(
@@ -202,6 +229,7 @@ class Customer {
         pinSalt: pinSalt ?? this.pinSalt,
         isActive: isActive ?? this.isActive,
         isApproved: isApproved ?? this.isApproved,
+        shopId: shopId ?? this.shopId,
         createdAt: createdAt ?? this.createdAt,
       );
 
@@ -214,6 +242,7 @@ class Customer {
         'pin_salt': pinSalt,
         'is_active': isActive,
         'is_approved': isApproved,
+        'shop_id': shopId,
         'created_at': createdAt.toIso8601String(),
       };
 
@@ -226,6 +255,7 @@ class Customer {
         pinSalt: map['pin_salt'] as String? ?? '',
         isActive: map['is_active'] as bool? ?? true,
         isApproved: map['is_approved'] as bool? ?? true,
+        shopId: map['shop_id'] as String? ?? '',
         createdAt: map['created_at'] == null
             ? null
             : DateTime.parse(map['created_at'] as String),
@@ -239,6 +269,8 @@ class Sale {
     required this.type,
     required this.totalYer,
     required this.paidYer,
+    this.shopId = '',
+    this.isFinal = false,
     DateTime? createdAt,
   }) : createdAt = createdAt ?? DateTime.now();
 
@@ -247,10 +279,38 @@ class Sale {
   final SaleType type;
   final double totalYer;
   final double paidYer;
+
+  /// معرّف الدكان الذي صدرت فيه الفاتورة (المرحلة 8).
+  final String shopId;
+
+  /// هل الفاتورة مغلقة (اكتملت بنودها)؟ (المرحلة 9 — تصليب)
+  /// false عند الإنشاء، وtrue بعد كتابة كل بنودها؛ وعندها
+  /// يرفض الخادم (ترحيل 0007) إغلاقها إن لم يطابق إجماليها
+  /// مجموع بنودها، ويجمّد بنودها بعد الإغلاق.
+  final bool isFinal;
   final DateTime createdAt;
 
   /// المتبقي على الزبون في بيع آجل (صفر للكاش المكتمل).
   double get remainingYer => totalYer - paidYer;
+
+  Sale copyWith({
+    String? customerId,
+    SaleType? type,
+    double? totalYer,
+    double? paidYer,
+    String? shopId,
+    bool? isFinal,
+  }) =>
+      Sale(
+        id: id,
+        customerId: customerId ?? this.customerId,
+        type: type ?? this.type,
+        totalYer: totalYer ?? this.totalYer,
+        paidYer: paidYer ?? this.paidYer,
+        shopId: shopId ?? this.shopId,
+        isFinal: isFinal ?? this.isFinal,
+        createdAt: createdAt,
+      );
 
   Map<String, dynamic> toMap() => {
         'id': id,
@@ -258,6 +318,8 @@ class Sale {
         'type': type.value,
         'total_yer': totalYer,
         'paid_yer': paidYer,
+        'shop_id': shopId,
+        'is_final': isFinal,
         'created_at': createdAt.toIso8601String(),
       };
 
@@ -267,6 +329,8 @@ class Sale {
         type: SaleTypeX.fromValue(map['type'] as String? ?? 'cash'),
         totalYer: (map['total_yer'] as num).toDouble(),
         paidYer: (map['paid_yer'] as num).toDouble(),
+        shopId: map['shop_id'] as String? ?? '',
+        isFinal: map['is_final'] as bool? ?? false,
         createdAt: DateTime.parse(map['created_at'] as String),
       );
 }
@@ -417,6 +481,7 @@ class CustomerOrder {
     this.address = '',
     this.status = OrderStatus.pending,
     required this.totalYer,
+    this.shopId = '',
     DateTime? createdAt,
   }) : createdAt = createdAt ?? DateTime.now();
 
@@ -428,6 +493,9 @@ class CustomerOrder {
   final String address;
   final OrderStatus status;
   final double totalYer;
+
+  /// معرّف الدكان الذي أُرسل إليه الطلب (المرحلة 8).
+  final String shopId;
   final DateTime createdAt;
 
   CustomerOrder copyWith({
@@ -438,6 +506,7 @@ class CustomerOrder {
     String? address,
     OrderStatus? status,
     double? totalYer,
+    String? shopId,
   }) =>
       CustomerOrder(
         id: id,
@@ -448,6 +517,7 @@ class CustomerOrder {
         address: address ?? this.address,
         status: status ?? this.status,
         totalYer: totalYer ?? this.totalYer,
+        shopId: shopId ?? this.shopId,
         createdAt: createdAt,
       );
 
@@ -460,6 +530,7 @@ class CustomerOrder {
         'address': address,
         'status': status.value,
         'total_yer': totalYer,
+        'shop_id': shopId,
         'created_at': createdAt.toIso8601String(),
       };
 
@@ -472,6 +543,7 @@ class CustomerOrder {
         address: map['address'] as String? ?? '',
         status: OrderStatusX.fromValue(map['status'] as String? ?? 'pending'),
         totalYer: (map['total_yer'] as num).toDouble(),
+        shopId: map['shop_id'] as String? ?? '',
         createdAt: DateTime.parse(map['created_at'] as String),
       );
 }
@@ -508,5 +580,82 @@ class OrderItem {
         productId: map['product_id'] as String,
         qty: (map['qty'] as num).toDouble(),
         priceSnapshot: (map['price_snapshot'] as num).toDouble(),
+      );
+}
+
+/// حالة طلب دكان (المرحلة 8 — دكاكين متعددة):
+/// pending بانتظار موافقة سالم (مدير المنصة)،
+/// وapproved معتمد، وrejected مرفوض.
+enum ShopStatus { pending, approved, rejected }
+
+extension ShopStatusX on ShopStatus {
+  String get value => name;
+
+  String get label => switch (this) {
+        ShopStatus.pending => 'بانتظار الموافقة',
+        ShopStatus.approved => 'معتمد',
+        ShopStatus.rejected => 'مرفوض',
+      };
+
+  static ShopStatus fromValue(String value) => switch (value) {
+        'approved' => ShopStatus.approved,
+        'rejected' => ShopStatus.rejected,
+        _ => ShopStatus.pending,
+      };
+}
+
+/// دكان في المشروع المشترك (المرحلة 8).
+/// كل الدكاكين باسم «دكان»؛ والرمز الفريد (code مثل DK-0001)
+/// هو المميّز بينها ويدخله الزبون ليرى منتجات دكانه فقط.
+class Shop {
+  Shop({
+    required this.id,
+    required this.code,
+    this.name = 'دكان',
+    this.ownerId = '',
+    this.status = ShopStatus.pending,
+    DateTime? createdAt,
+  }) : createdAt = createdAt ?? DateTime.now();
+
+  final String id;
+  final String code;
+  final String name;
+  final String ownerId;
+  final ShopStatus status;
+  final DateTime createdAt;
+
+  Shop copyWith({
+    String? code,
+    String? name,
+    String? ownerId,
+    ShopStatus? status,
+  }) =>
+      Shop(
+        id: id,
+        code: code ?? this.code,
+        name: name ?? this.name,
+        ownerId: ownerId ?? this.ownerId,
+        status: status ?? this.status,
+        createdAt: createdAt,
+      );
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'code': code,
+        'name': name,
+        'owner_id': ownerId,
+        'status': status.value,
+        'created_at': createdAt.toIso8601String(),
+      };
+
+  factory Shop.fromMap(Map<String, dynamic> map) => Shop(
+        id: map['id'] as String,
+        code: map['code'] as String? ?? '',
+        name: map['name'] as String? ?? 'دكان',
+        ownerId: map['owner_id'] as String? ?? '',
+        status: ShopStatusX.fromValue(map['status'] as String? ?? 'pending'),
+        createdAt: map['created_at'] == null
+            ? DateTime.now()
+            : DateTime.parse(map['created_at'] as String),
       );
 }

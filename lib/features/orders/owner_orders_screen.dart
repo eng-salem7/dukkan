@@ -61,27 +61,41 @@ class _OwnerOrdersScreenState extends State<OwnerOrdersScreen> {
       children: [
         Padding(
           padding: const EdgeInsets.all(AppSpacing.md),
-          child: Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Expanded(
-                child: Text(
-                  'الطلبات الواردة من الزبائن',
-                  style: TextStyle(
-                    fontSize: AppTextSizes.titleSmall,
-                    fontWeight: FontWeight.w600,
+              Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'الطلبات الواردة من الزبائن',
+                      style: TextStyle(
+                        fontSize: AppTextSizes.titleSmall,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                   ),
-                ),
+                  IconButton(
+                    icon: _syncing
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.refresh),
+                    tooltip: 'تحديث الطلبات',
+                    onPressed: _syncing ? null : _refresh,
+                  ),
+                ],
               ),
-              IconButton(
-                icon: _syncing
-                    ? const SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.refresh),
-                tooltip: 'تحديث الطلبات',
-                onPressed: _syncing ? null : _refresh,
+              const SizedBox(height: AppSpacing.xs),
+              const Text(
+                'طلبات من جوالات الزبائن فقط — أما بيع الزبون الحاضر '
+                'في الدكان ففي تبويب «نقطة البيع».',
+                style: TextStyle(
+                  fontSize: AppTextSizes.bodySmall,
+                  color: AppColors.muted,
+                ),
               ),
             ],
           ),
@@ -111,6 +125,8 @@ class _OwnerOrdersScreenState extends State<OwnerOrdersScreen> {
 
   Widget _orderCard(CustomerOrder order) {
     final items = _ordersService.itemsOf(order.id);
+    // زر الإجراء التالي واحد بارز، والإلغاء ثانوي بجانبه.
+    final actions = _actionButtons(order);
     return Card(
       color: AppColors.surface,
       child: Padding(
@@ -182,15 +198,45 @@ class _OwnerOrdersScreenState extends State<OwnerOrdersScreen> {
             ),
             if (!order.status.isTerminal) ...[
               const SizedBox(height: AppSpacing.sm),
-              Wrap(
-                spacing: AppSpacing.sm,
-                children: _actionButtons(order),
+              // الخطوة التالية مكتوبة نصاً فوق الزر، والزر نفسه
+              // واحد بارز بعرض البطاقة — بلا تنقّل ولا أزرار متعددة.
+              Text(
+                _nextStepText(order),
+                style: const TextStyle(
+                  fontSize: AppTextSizes.bodySmall,
+                  color: AppColors.muted,
+                ),
+              ),
+              const SizedBox(height: AppSpacing.xs),
+              Row(
+                children: [
+                  Expanded(child: actions.first),
+                  const SizedBox(width: AppSpacing.sm),
+                  ...actions.skip(1),
+                ],
               ),
             ],
           ],
         ),
       ),
     );
+  }
+
+  /// نص الخطوة التالية حسب حالة الطلب — يشرح زر الإجراء الواحد.
+  String _nextStepText(CustomerOrder order) {
+    switch (order.status) {
+      case OrderStatus.pending:
+        return 'الخطوة التالية: تأكيد الطلب (يخصم المخزون)';
+      case OrderStatus.confirmed:
+        return 'الخطوة التالية: تجهيز الطلب';
+      case OrderStatus.ready:
+        return order.method == OrderMethod.pickup
+            ? 'الخطوة التالية: تسليم الطلب للزبون عند استلامه'
+            : 'الخطوة التالية: إتمام التوصيل';
+      case OrderStatus.delivered:
+      case OrderStatus.cancelled:
+        return '';
+    }
   }
 
   List<Widget> _actionButtons(CustomerOrder order) {

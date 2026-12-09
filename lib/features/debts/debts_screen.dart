@@ -176,17 +176,27 @@ class _DebtsScreenState extends State<DebtsScreen> {
       final pin = pinController.text.trim();
       final salt =
           pin.isEmpty ? '' : CustomerAuthService.newSalt();
-      await _customersRepo.addCustomer(
-        Customer(
-          id: LocalStore.instance.newId(),
-          name: controller.text.trim(),
-          phone: phoneController.text.trim(),
-          pinHash: pin.isEmpty
-              ? ''
-              : CustomerAuthService.hashPin(pin, salt),
-          pinSalt: salt,
-        ),
-      );
+      try {
+        await _customersRepo.addCustomer(
+          Customer(
+            id: LocalStore.instance.newId(),
+            name: controller.text.trim(),
+            phone: phoneController.text.trim(),
+            pinHash: pin.isEmpty
+                ? ''
+                : CustomerAuthService.hashPin(pin, salt),
+            pinSalt: salt,
+          ),
+        );
+      } on DuplicateCustomerPhoneException catch (e) {
+        // جوال مكرر داخل الدكان نفسه (قيد ترحيل 0007):
+        // رسالة عربية واضحة بدل خطأ تقني، بلا حفظ.
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.message)),
+        );
+        return;
+      }
       _refresh();
     }
   }

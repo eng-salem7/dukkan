@@ -12,6 +12,7 @@ import 'audit_log.dart';
 import 'local_auth_store.dart';
 import 'local_store.dart';
 import 'login_lockout.dart';
+import 'shop_context.dart';
 import 'supabase_config.dart';
 import 'users.dart';
 
@@ -45,6 +46,15 @@ class AuthService {
   /// (أو يرمي AuthException) بدل الاتصال الحقيقي.
   Future<String?> Function(String email, String password)?
       supabaseSignInOverride;
+
+  /// للاختبارات: بديل لتسجيل صاحب دكان جديد في Supabase
+  /// يعيد معرّف مستخدم Auth (أو null عند الفشل).
+  Future<String?> Function(String email, String password)?
+      supabaseSignUpOverride;
+
+  /// للاختبارات: بديل لجلب معرّف دكان المالك (my_shop_id):
+  /// يعيد المعرّف أو null (دكان غير معتمد بعد).
+  Future<String?> Function()? myShopIdFetcherOverride;
 
   /// للاختبارات: بديل لإرسال رمز إعادة تعيين كلمة المرور.
   Future<void> Function(String email)? supabaseOtpSendOverride;
@@ -117,6 +127,18 @@ class AuthService {
       if (profile != null && profile.isActive) {
         currentUser.value = profile;
         await _localAuth.saveSession(profile, now: clockOverride?.call());
+        // دكان المالك المعتمد (ترحيل 0006) لختم الصفوف عند
+        // المزامنة؛ وبلا دكان معتمد (بانتظار موافقة سالم) تُرفض
+        // الجلسة المستعادة كما في signIn. وقبل تطبيق 0006
+        // حياً (الدالة غير موجودة) تبقى الجلسة كما هي.
+        final shop = await _fetchMyShopId();
+        if (shop.shopId != null && shop.shopId!.isNotEmpty) {
+          await _saveOwnerShopId(shop.shopId!);
+        } else if (shop.checked && !profile.isAdmin) {
+          await _client?.auth.signOut();
+          await _localAuth.clearSession();
+          currentUser.value = null;
+        }
       } else {
         await _client?.auth.signOut();
         await _localAuth.clearSession();
@@ -129,6 +151,41 @@ class AuthService {
           cached.isActive) {
         currentUser.value = cached;
       }
+    }
+  }
+
+  /// يجلب معرّف دكان المالك المعتمد من الخادم (my_shop_id،
+  /// ترحيل 0006). يعيد (المعرّف، هل تم الفحص فعلاً): فحص
+  /// مكتمل بلا معرّف يعني دكاناً غير معتمد بعد؛ أما فحص لم
+  /// يتم (بلا ربط، أو فشل الاستدعاء ومنها قبل تطبيق 0006)
+  /// فيعني «غير معلوم» لا «بلا دكان» — فيُسمح بالدخول
+  /// بالمسار القديم حتى يُطبَّق الترحيل.
+  Future<({String? shopId, bool checked})> _fetchMyShopId() async {
+    if (myShopIdFetcherOverride != null) {
+      try {
+        return (shopId: await myShopIdFetcherOverride!(), checked: true);
+      } catch (_) {
+        return (shopId: null, checked: false);
+      }
+    }
+    final client = _client;
+    if (client == null) return (shopId: null, checked: false);
+    try {
+      final result = await client.rpc('my_shop_id');
+      final id = result as String?;
+      return (shopId: id, checked: true);
+    } catch (_) {
+      return (shopId: null, checked: false);
+    }
+  }
+
+  /// يحفظ معرّف دكان المالك محلياً (لختم الصفوف عند المزامنة)؛
+  /// لا يرمي أبداً (الجلسة قد لا تكون مفتوحة في الاختبارات).
+  Future<void> _saveOwnerShopId(String shopId) async {
+    try {
+      await ShopContext.instance.saveOwnerShopId(shopId);
+    } catch (_) {
+      // تجاهل: الختم يُعاد حسابه من سياق الدكان عند الحاجة.
     }
   }
 
@@ -231,6 +288,19 @@ class AuthService {
         await _client?.auth.signOut();
         return const AuthResult.error('الحساب معطّل — راجع مالك الدكان');
       }
+      // دكان المالك المعتمد (ترحيل 0006): بلا دكان معتمد بعد
+      // (بانتظار موافقة سالم) يُرفض الدخول برسالة واضحة —
+      // إلا مدير المنصة (سالم) فيدخل دائماً. وقبل تطبيق 0006
+      // حياً (الدالة غير موجودة) يُسمح بالدخول كما قبل.
+      final shop = await _fetchMyShopId();
+      if (shop.shopId != null && shop.shopId!.isNotEmpty) {
+        await _saveOwnerShopId(shop.shopId!);
+      } else if (shop.checked && !profile.isAdmin) {
+        await _client?.auth.signOut();
+        return const AuthResult.error(
+          'دكانك لم يُعتمد بعد — بانتظار موافقة سالم (مدير المنصة)',
+        );
+      }
       _lockout.recordSuccess('owner', cleanEmail);
       currentUser.value = profile;
       await _localAuth.saveSession(profile, now: clockOverride?.call());
@@ -245,6 +315,90 @@ class AuthService {
     } catch (_) {
       return const AuthResult.error(
         'تعذّر تسجيل الدخول — تحقق من الاتصال وحاول مجدداً',
+      );
+    }
+  }
+
+  /// تسجيل صاحب دكان جديد بنفسه (المرحلة 8 — ترحيل 0006):
+  /// بريده وكلمة مروره عبر Supabase Auth (signUp). ملف المالك
+  /// يُنشأ تلقائياً بمحفّز handle_new_user في الخادم، فلا
+  /// يحتاج لوحة التحكم. لا يضبط currentUser ولا يحفظ جلسة
+  /// محلية: بعد التسجيل ينشئ طلب دكان من شاشة الدخول
+  /// (ShopService.requestShop) ويبقى بانتظار موافقة سالم؛
+  /// والدخول العادي (signIn) مرفوض حتى اعتماد دكانه.
+  /// يتطلب تفعيل «Allow new users to sign up» في لوحة تحكم
+  /// Supabase (انظر docs/phase-8-multi-shop.md)؛ وإن كان
+  /// تأكيد البريد مفعّلاً يعيد رسالة تأكيد البريد بدل إنشاء
+  /// الحساب الكامل.
+  Future<AuthResult> signUpOwner({
+    required String email,
+    required String password,
+  }) async {
+    final cleanEmail = email.trim().toLowerCase();
+    if (cleanEmail.isEmpty || password.isEmpty) {
+      return const AuthResult.error('أدخل البريد الإلكتروني وكلمة المرور');
+    }
+    if (password.length < 6) {
+      return const AuthResult.error('كلمة المرور من ٦ أحرف على الأقل');
+    }
+    if (mode != AuthMode.supabase) {
+      return const AuthResult.error(
+        'تسجيل صاحب دكان جديد يحتاج ربط Supabase — اربط التطبيق '
+        'أولاً ثم أعد المحاولة',
+      );
+    }
+    if (!await isOnline) {
+      return const AuthResult.error(
+        'لا يوجد اتصال بالإنترنت — لا يمكن التسجيل دون اتصال',
+      );
+    }
+    try {
+      final String? authUserId;
+      if (supabaseSignUpOverride != null) {
+        authUserId = await supabaseSignUpOverride!(cleanEmail, password);
+      } else {
+        final res = await _client!.auth.signUp(
+          email: cleanEmail,
+          password: password,
+        );
+        if (res.session == null) {
+          return const AuthResult.error(
+            'أُرسلت رسالة تأكيد إلى بريدك — أكّد بريدك من الرسالة '
+            'ثم سجّل دخولك',
+          );
+        }
+        authUserId = res.user?.id;
+      }
+      if (authUserId == null) {
+        return const AuthResult.error('تعذّر إنشاء الحساب — حاول مجدداً');
+      }
+      final profile = await _fetchProfile(authUserId);
+      if (profile == null) {
+        await _client?.auth.signOut();
+        return const AuthResult.error(
+          'لا يوجد ملف مالك لهذا الحساب — طبّق ترحيل 0006 من لوحة '
+          'تحكم Supabase (محفّز إنشاء الملف) ثم أعد المحاولة',
+        );
+      }
+      if (!profile.isActive) {
+        await _client?.auth.signOut();
+        return const AuthResult.error('الحساب معطّل — راجع مالك الدكان');
+      }
+      // الحساب جاهز؛ والدخول الفعلي يتم من signIn بعد اعتماد
+      // الدكان (انظر أعلاه). لا currentUser هنا حتى لا تدخل
+      // البوابة إلى التطبيق قبل إرسال طلب الدكان.
+      _lockout.recordSuccess('owner', cleanEmail);
+      return AuthResult.ok(profile);
+    } on AuthException catch (e) {
+      _lockout.recordFailure('owner', cleanEmail);
+      await AuditLog.instance.logFailedSignIn(
+        event: AuditEvent.ownerSignInFailed,
+        identifier: cleanEmail,
+      );
+      return AuthResult.error(_translateAuthError(e.message));
+    } catch (_) {
+      return const AuthResult.error(
+        'تعذّر إنشاء الحساب — تحقق من الاتصال وحاول مجدداً',
       );
     }
   }
@@ -270,6 +424,11 @@ class AuthService {
     }
     await _localAuth.clearSession();
     currentUser.value = null;
+    try {
+      await ShopContext.instance.clearOwnerShopId();
+    } catch (_) {
+      // تجاهل: معرّف الدكان يُعاد حفظه عند الدخول التالي.
+    }
     return const AuthResult.ok(null);
   }
 

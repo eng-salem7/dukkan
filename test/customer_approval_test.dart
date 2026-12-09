@@ -90,7 +90,7 @@ void main() {
     test('الموافقة من الخادم تحدّث القيمة المحلية إلى موافق', () async {
       final customer = await savePending();
       final service = CustomerApprovalService(
-        approvalChecker: (_) async => true,
+        approvalChecker: (_, _) async => true,
       );
       expect(await service.checkApproval(customer), isTrue);
       expect(storedCustomer(customer.id).isApproved, isTrue);
@@ -99,7 +99,7 @@ void main() {
     test('عدم الموافقة من الخادم يبقي القيمة المحلية غير موافق', () async {
       final customer = await savePending();
       final service = CustomerApprovalService(
-        approvalChecker: (_) async => false,
+        approvalChecker: (_, _) async => false,
       );
       expect(await service.checkApproval(customer), isFalse);
       expect(storedCustomer(customer.id).isApproved, isFalse);
@@ -108,7 +108,7 @@ void main() {
     test('فشل الفحص يعود إلى القيمة المحلية', () async {
       final pending = await savePending();
       final failing = CustomerApprovalService(
-        approvalChecker: (_) async => throw Exception('بلا اتصال'),
+        approvalChecker: (_, _) async => throw Exception('بلا اتصال'),
       );
       expect(await failing.checkApproval(pending), isFalse);
       // والموافق عليه محلياً يبقى موافقاً عند فشل الفحص.
@@ -137,7 +137,7 @@ void main() {
       final customer = await savePending();
       CustomerAuthService.instance.currentCustomer.value = customer;
       final service = CustomerApprovalService(
-        approvalChecker: (_) async => true,
+        approvalChecker: (_, _) async => true,
       );
       await service.checkApproval(customer);
       await CustomerAuthService.instance.refreshCurrentCustomer();

@@ -16,6 +16,7 @@ import 'local_store.dart';
 import 'login_lockout.dart';
 import 'models.dart';
 import 'password_hashing.dart';
+import 'shop_context.dart';
 import 'sync_service.dart';
 
 /// نتيجة دخول زبون: الزبون عند النجاح أو رسالة خطأ عربية.
@@ -83,15 +84,35 @@ class CustomerAuthService {
     return Customer.fromMap(Map<String, dynamic>.from(raw as Map));
   }
 
-  Customer? _findByPhone(String phone) {
+  Customer? _findByPhone(String phone, {String? shopId}) {
     final clean = phone.trim();
     if (clean.isEmpty) return null;
     for (final customer in _store
         .readAll(Boxes.customers)
         .map(Customer.fromMap)) {
-      if (customer.phone.trim() == clean) return customer;
+      if (customer.phone.trim() != clean) continue;
+      // مع نطاق دكان: الجوال نفسه قد يوجد في دكان آخر؛
+      // فيُطابَق زبون هذا الدكان فقط. وبلا نطاق (صفوف قديمة
+      // أو وضع محلي) يُطابَق أي زبون بالجوال كما قبل.
+      if (shopId != null &&
+          shopId.isNotEmpty &&
+          customer.shopId.isNotEmpty &&
+          customer.shopId != shopId) {
+        continue;
+      }
+      return customer;
     }
     return null;
+  }
+
+  /// معرّف دكان الزبون الحالي (من سياق الدكان) لحصر البحث
+  /// بالجوال داخل دكانه؛ null بلا رمز محفوظ.
+  String? _currentShopId() {
+    try {
+      return ShopContext.instance.customerShopId;
+    } catch (_) {
+      return null;
+    }
   }
 
   /// تسجيل زبون جديد بنفسه (المرحلة 7): الاسم + رقم الجوال +
@@ -100,14 +121,21 @@ class CustomerAuthService {
   /// الصف يُدفع إلى Supabase بدون تجزئة PIN أبداً (يستثنيها
   /// sanitizeRowForSync، وسياسة الإدخال المجهول في ترحيل 0004
   /// ترفض أي صف يحمل قيماً فيهما).
-  /// قيد: منع تكرار رقم الجوال محلي فقط على هذا الجهاز — فجوال
-  /// زبون جديد فارغ من زبائن المحل الآخرين، وقد يسجّل الرقم
-  /// نفسه من جهازين قبل أن يراهما المالك (لا قيد فريد على
-  /// phone في قاعدة البيانات — انظر docs/phase-7-orders.md).
+  /// قيد: منع تكرار رقم الجوال داخل الدكان نفسه — فحص محلي على
+  /// هذا الجهاز أولاً، ويؤكده قيد فريد (shop_id, phone) في
+  /// قاعدة البيانات بعد تطبيق ترحيل 0007 (المرحلة 9)؛ فإن
+  /// تجاوز التسجيل الفحص المحلي (مثلاً من جهازين معاً) رفض
+  /// الخادم الإدخال، وتُسقَط العملية من طابور المزامنة ويبقى
+  /// الصف محلياً فقط (انظر SyncService).
+  /// (المرحلة 8) الزبون يُربط بدكانه: [shopId] معرّف الدكان
+  /// من رمزه (يُحلّ من سياق الدكان إن لم يُمرَّر)، ومنع
+  /// التكرار والبحث بالجوال داخل الدكان نفسه فقط — فالجوال
+  /// نفسه في دكان آخر زبون مختلف.
   Future<CustomerRegistrationResult> registerSelf({
     required String name,
     required String phone,
     required String pin,
+    String? shopId,
   }) async {
     final cleanName = name.trim();
     final cleanPhone = phone.trim();
@@ -122,9 +150,11 @@ class CustomerAuthService {
         'كلمة المرور ٦ أحرف على الأقل',
       );
     }
-    if (_findByPhone(cleanPhone) != null) {
+    final resolvedShopId =
+        shopId ?? _currentShopId() ?? await _resolveCurrentShopId();
+    if (_findByPhone(cleanPhone, shopId: resolvedShopId) != null) {
       return const CustomerRegistrationResult.error(
-        'رقم الجوال مسجّل من قبل — سجّل دخولك به',
+        'هذا الجوال مسجّل في دكانك أصلاً — سجّل دخولك به',
       );
     }
     final salt = newSalt();
@@ -137,12 +167,25 @@ class CustomerAuthService {
       // غير موافق عليه بعد: ينتظر موافقة المالك من جهازه
       // (ترحيل 0005) — فلا يتصفح ولا يطلب قبلها.
       isApproved: false,
+      shopId: resolvedShopId ?? '',
     );
     await _store.customers.put(customer.id, customer.toMap());
     await _sync.recordAndTry(Boxes.customers, customer.id, 'upsert');
     currentCustomer.value = customer;
     await _saveCustomerSession(customer);
     return CustomerRegistrationResult.ok(customer);
+  }
+
+  /// يحلّ رمز الدكان المحفوظ إلى معرّفه عبر الخادم؛ null بلا
+  /// رمز أو عند فشل الحل (ومنها قبل تطبيق ترحيل 0006 حياً).
+  Future<String?> _resolveCurrentShopId() async {
+    try {
+      final code = ShopContext.instance.shopCode;
+      if (code == null || code.isEmpty) return null;
+      return await ShopContext.instance.resolveShopId(code);
+    } catch (_) {
+      return null;
+    }
   }
 
   /// يضع المالك كلمة مرور طلب لزبون (أو يغيّرها). كلمة المرور
@@ -201,7 +244,8 @@ class CustomerAuthService {
     if (locked != null) {
       return CustomerAuthResult.error(locked);
     }
-    final found = _findByPhone(cleanPhone);
+    // الدخول داخل دكان الزبون الحالي (من رمزه) عند وجوده.
+    final found = _findByPhone(cleanPhone, shopId: _currentShopId());
     if (found == null) {
       _lockout.recordFailure('customer', cleanPhone);
       await AuditLog.instance.logFailedSignIn(
@@ -288,6 +332,7 @@ class CustomerAuthService {
     if (fresh == null) return;
     if (fresh.isApproved == current.isApproved &&
         fresh.isActive == current.isActive &&
+        fresh.shopId == current.shopId &&
         fresh.pinHash == current.pinHash &&
         fresh.name == current.name &&
         fresh.phone == current.phone) {

@@ -7,6 +7,18 @@ import '../../core/models.dart';
 import '../../core/reports.dart';
 import '../../core/sync_service.dart';
 
+/// خطأ تكرار جوال زبون داخل الدكان نفسه (المرحلة 9):
+/// يطابق رسالة القيد الفريد (shop_id, phone) في ترحيل 0007،
+/// وتُعرض رسالته العربية كما هي في الواجهة.
+class DuplicateCustomerPhoneException implements Exception {
+  const DuplicateCustomerPhoneException([
+    this.message = 'هذا الجوال مسجّل في دكانك أصلاً',
+  ]);
+  final String message;
+  @override
+  String toString() => message;
+}
+
 class CustomersRepository {
   CustomersRepository({LocalStore? store, SyncService? sync})
       : _store = store ?? LocalStore.instance,
@@ -32,13 +44,46 @@ class CustomersRepository {
     return Customer.fromMap(Map<String, dynamic>.from(raw as Map));
   }
 
+  /// يبحث عن زبون برقم جواله داخل دكان معيّن؛ والجوال نفسه
+  /// في دكان آخر زبون مختلف فلا يُطابَق. والصفوف بلا دكان
+  /// (قديمة قبل نطاق الدكان) تُطابَق كما قبل. والجوال الفارغ
+  /// لا يُطابَق أبداً (زبون دفتر بلا جوال).
+  Customer? findByPhone(String phone, {String? shopId}) {
+    final clean = phone.trim();
+    if (clean.isEmpty) return null;
+    for (final customer in listCustomers()) {
+      if (customer.phone.trim() != clean) continue;
+      if (shopId != null &&
+          shopId.isNotEmpty &&
+          customer.shopId.isNotEmpty &&
+          customer.shopId != shopId) {
+        continue;
+      }
+      return customer;
+    }
+    return null;
+  }
+
+  /// يتحقق من عدم تكرار الجوال داخل دكان الزبون (نفس نطاق
+  /// القيد الفريد في ترحيل 0007)؛ ويرمي
+  /// [DuplicateCustomerPhoneException] برسالة عربية واضحة
+  /// عند التكرار. [excludeId] يستثني الزبون نفسه عند التعديل.
+  void _assertPhoneNotDuplicate(Customer customer, {String? excludeId}) {
+    final existing = findByPhone(customer.phone, shopId: customer.shopId);
+    if (existing != null && existing.id != excludeId) {
+      throw const DuplicateCustomerPhoneException();
+    }
+  }
+
   Future<Customer> addCustomer(Customer customer) async {
+    _assertPhoneNotDuplicate(customer);
     await _store.customers.put(customer.id, customer.toMap());
     await _sync.recordAndTry(Boxes.customers, customer.id, 'upsert');
     return customer;
   }
 
   Future<Customer> updateCustomer(Customer customer) async {
+    _assertPhoneNotDuplicate(customer, excludeId: customer.id);
     await _store.customers.put(customer.id, customer.toMap());
     await _sync.recordAndTry(Boxes.customers, customer.id, 'upsert');
     return customer;

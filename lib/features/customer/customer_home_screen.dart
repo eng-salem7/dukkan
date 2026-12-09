@@ -14,15 +14,29 @@ import '../../core/customer_auth.dart';
 import '../../core/formatting.dart';
 import '../../core/local_store.dart';
 import '../../core/models.dart';
+import '../../core/shop_context.dart';
 import '../../core/sync_service.dart';
 import '../../core/theme.dart';
+import '../barcode/barcode_lookup.dart';
+import '../barcode/barcode_scanner_screen.dart';
 import '../debts/debts_repository.dart';
 import '../orders/orders_service.dart';
 import '../products/product_image.dart';
 import '../products/products_repository.dart';
+import 'price_check.dart';
+import 'price_check_result_dialog.dart';
 
 class CustomerHomeScreen extends StatefulWidget {
-  const CustomerHomeScreen({super.key});
+  const CustomerHomeScreen({super.key, this.scanBarcode, this.priceCheckFetcher});
+
+  /// يُحقن في الاختبارات لمحاكاة الماسح بلا كاميرا:
+  /// يعيد الرقم الممسوح أو null عند الإلغاء.
+  /// الافتراضي: فتح شاشة الماسح الحقيقية.
+  final Future<String?> Function()? scanBarcode;
+
+  /// جالب القاعدة العامة لفحص السعر (يُحقن في الاختبارات)؛
+  /// الافتراضي: الجلب الحقيقي من Open Food Facts.
+  final OpenFoodFactsFetcher? priceCheckFetcher;
 
   @override
   State<CustomerHomeScreen> createState() => _CustomerHomeScreenState();
@@ -83,12 +97,17 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
   /// يسحب الكتالوج (وطلبات الزبون) عند فتح الشاشة — فجوال الزبون
   /// الجديد فارغ محلياً حتى يسحب منتجات الدكان من Supabase.
   /// بلا ربط أو بلا اتصال يبقى ما لديه محلياً دون تعطّل.
+  /// (المرحلة 8) السحب برمز دكانه: كتالوج دكانه فقط بلا
+  /// cost_price، وطلباته في دكانه فقط.
   Future<void> _pullCatalog() async {
     final customer = _customerAuth.customer;
     if (customer == null) return;
     setState(() => _syncing = true);
     try {
-      await SyncService().pullAll(customerPhone: customer.phone);
+      await SyncService().pullAll(
+        customerPhone: customer.phone,
+        shopCode: ShopContext.instance.shopCode,
+      );
     } finally {
       if (mounted) setState(() => _syncing = false);
     }
@@ -136,6 +155,82 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     _cart.clear();
     _addressController.clear();
     setState(() => _message = 'تم إرسال طلبك — حالته: قيد الانتظار');
+  }
+
+  /// يفتح شاشة الماسح الحالية ويعيد الرقم الممسوح موحّداً،
+  /// أو null عند الإلغاء أو قراءة فارغة.
+  /// في الاختبارات يُستخدم الماسح المحقون بدل الكاميرا.
+  Future<String?> _scanBarcode() async {
+    final injected = widget.scanBarcode;
+    final code = injected != null
+        ? await injected()
+        : await Navigator.push<String>(
+            context,
+            MaterialPageRoute(
+              builder: (_) => const BarcodeScannerScreen(),
+            ),
+          );
+    final normalized = code == null ? '' : normalizeBarcode(code);
+    return normalized.isEmpty ? null : normalized;
+  }
+
+  /// فحص السعر: الكاميرا تُسبق برسالة واضحة تشرح سبب طلب
+  /// الإذن، ثم يُبحث عن الباركود في كتالوج دكان الزبون الحالي
+  /// فقط (بالرمز المحفوظ) — لا في دكاكين أخرى — وتُعرض النتيجة:
+  /// الاسم والسعر والتوفر، مع إضافة إلى السلة بحد المخزون.
+  /// الزبون هنا موافق عليه أصلاً (هذه الشاشة لا تظهر إلا له)،
+  /// فزر الإضافة متاح مع التوفر.
+  Future<void> _priceCheck() async {
+    final proceed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('فحص السعر'),
+        content: const Text(
+          'سيطلب التطبيق إذن الكاميرا لمسح باركود المنتج فقط، '
+          'لعرض سعره وتوفره في دكانك.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('متابعة'),
+          ),
+        ],
+      ),
+    );
+    if (proceed != true || !mounted) {
+      return;
+    }
+    final code = await _scanBarcode();
+    if (code == null || !mounted) {
+      return;
+    }
+    final service = PriceCheckService(
+      productsRepository: _productsRepo,
+      fetcher: widget.priceCheckFetcher,
+    );
+    final result = await service.check(code);
+    if (!mounted) {
+      return;
+    }
+    final outcome = await showPriceCheckResultDialog(
+      context: context,
+      result: result,
+      cart: _cart,
+    );
+    if (!mounted) {
+      return;
+    }
+    if (outcome.added) {
+      setState(
+        () => _message = 'أُضيف إلى سلتك: ${result.product!.name}',
+      );
+    } else if (outcome.error != null) {
+      setState(() => _message = outcome.error);
+    }
   }
 
   Future<void> _signOut() async {
@@ -237,6 +332,13 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                 fontSize: AppTextSizes.titleMedium,
                 fontWeight: FontWeight.w600,
               ),
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            FilledButton.icon(
+              key: const Key('price-check-button'),
+              onPressed: _priceCheck,
+              icon: const Icon(Icons.qr_code_scanner),
+              label: const Text('فحص السعر'),
             ),
             const SizedBox(height: AppSpacing.sm),
             TextField(

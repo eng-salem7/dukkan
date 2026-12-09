@@ -8,6 +8,8 @@ import 'package:flutter/material.dart';
 import '../../core/auth_service.dart';
 import '../../core/customer_auth.dart';
 import '../../core/local_auth_store.dart';
+import '../../core/shop_context.dart';
+import '../../core/shop_service.dart';
 import 'auth_gate.dart';
 import 'reset_password_screen.dart';
 
@@ -29,6 +31,11 @@ class _LoginScreenState extends State<LoginScreen> {
   var _obscure = true;
   var _customerMode = false;
   var _registerMode = false;
+  // (المرحلة 8) تسجيل صاحب دكان جديد بنفسه في وضع Supabase.
+  var _ownerRegisterMode = false;
+  // طلب الدكان أُرسل وبانتظار موافقة سالم.
+  var _shopRequestPending = false;
+  String? _requestedShopCode;
   String? _error;
 
   /// هل نحتاج إنشاء حساب المالك الأول؟ (وضع محلي بلا أي حساب).
@@ -46,6 +53,45 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Future<void> _submit() async {
+    // تسجيل صاحب دكان جديد بنفسه (المرحلة 8): بريده وكلمة
+    // مروره عبر Supabase Auth، ثم طلب دكان يبقى بانتظار
+    // موافقة سالم قبل أن يستطيع الدخول.
+    if (_ownerRegisterMode) {
+      final email = _emailController.text.trim();
+      final password = _passwordController.text;
+      if (email.isEmpty || password.isEmpty) {
+        setState(() => _error = 'أدخل البريد الإلكتروني وكلمة المرور');
+        return;
+      }
+      if (password.length < 6) {
+        setState(() => _error = 'كلمة المرور من ٦ أحرف على الأقل');
+        return;
+      }
+      if (password != _confirmController.text) {
+        setState(() => _error = 'كلمتا المرور غير متطابقتين');
+        return;
+      }
+      setState(() {
+        _busy = true;
+        _error = null;
+      });
+      try {
+        final result = await _auth.signUpOwner(
+          email: email,
+          password: password,
+        );
+        if (!result.isOk) {
+          if (mounted) setState(() => _error = result.error);
+          return;
+        }
+        await _sendShopRequest();
+      } finally {
+        if (mounted) {
+          setState(() => _busy = false);
+        }
+      }
+      return;
+    }
     // تسجيل زبون جديد بنفسه: الاسم + رقم الجوال + PIN يختاره.
     if (_customerMode && _registerMode) {
       final name = _nameController.text.trim();
@@ -147,6 +193,31 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
+  /// يرسل طلب دكان جديد لصاحب الدكان المسجّل للتو (أو يعيد
+  /// إرساله)؛ وعند النجاح يعرض شاشة انتظار موافقة سالم.
+  Future<void> _sendShopRequest() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final result = await ShopService().requestShop();
+      if (!mounted) return;
+      if (!result.isOk) {
+        setState(() => _error = result.error);
+        return;
+      }
+      setState(() {
+        _shopRequestPending = true;
+        _requestedShopCode = result.shop?.code;
+      });
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+      }
+    }
+  }
+
   Future<void> _forgotPassword() async {
     if (_auth.mode == AuthMode.local) {
       // لا يوجد زر يمسح الحسابات بلا إثبات هوية: إعادة التعيين
@@ -204,9 +275,83 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
+  /// شاشة انتظار موافقة سالم على طلب الدكان الجديد: تُعرض
+  /// بعد إرسال الطلب، مع رمز الدكان الجديد وزر إعادة الإرسال.
+  Widget _shopRequestPendingView() {
+    return Scaffold(
+      appBar: AppBar(title: const Text('دكان')),
+      body: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: Card(
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Icon(
+                    Icons.hourglass_top,
+                    size: 56,
+                    color: Color(0xFF8A6D2B),
+                  ),
+                  const SizedBox(height: 16),
+                  const Text(
+                    'طلب دكانك بانتظار موافقة سالم',
+                    style: TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w600,
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    _requestedShopCode != null &&
+                            _requestedShopCode!.isNotEmpty
+                        ? 'رمز دكانك هو $_requestedShopCode — احتفظ به '
+                            'وأعطه لزبائنك بعد الاعتماد. ستستطيع '
+                            'الدخول بعد أن يوافق سالم على طلبك.'
+                        : 'ستستطيع الدخول بعد أن يوافق سالم على طلبك.',
+                    textAlign: TextAlign.center,
+                  ),
+                  if (_error != null) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      _error!,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
+                  const SizedBox(height: 20),
+                  FilledButton(
+                    onPressed: _busy ? null : _sendShopRequest,
+                    child: const Text('إعادة إرسال الطلب'),
+                  ),
+                  TextButton(
+                    onPressed: _busy
+                        ? null
+                        : () => setState(() {
+                              _shopRequestPending = false;
+                              _ownerRegisterMode = false;
+                              _error = null;
+                            }),
+                    child: const Text('عودة إلى الدخول'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final needsSetup = _needsSetup;
+    if (_shopRequestPending) return _shopRequestPendingView();
     return Scaffold(
       appBar: AppBar(title: const Text('دكان')),
       body: Center(
@@ -222,11 +367,13 @@ class _LoginScreenState extends State<LoginScreen> {
                   Text(
                     needsSetup
                         ? 'إنشاء حساب المالك'
-                        : _customerMode
-                            ? _registerMode
-                                ? 'تسجيل زبون جديد'
-                                : 'دخول الزبون'
-                            : 'تسجيل الدخول',
+                        : _ownerRegisterMode
+                            ? 'تسجيل صاحب دكان جديد'
+                            : _customerMode
+                                ? _registerMode
+                                    ? 'تسجيل زبون جديد'
+                                    : 'دخول الزبون'
+                                : 'تسجيل الدخول',
                     style: Theme.of(context).textTheme.titleLarge,
                     textAlign: TextAlign.center,
                   ),
@@ -235,19 +382,48 @@ class _LoginScreenState extends State<LoginScreen> {
                     needsSetup
                         ? 'هذه أول مرة على هذا الجهاز — أنشئ حساب مالك '
                             'الدكان (يُحفظ محلياً على جهازك فقط).'
-                        : _customerMode
-                            ? _registerMode
-                                ? 'سجّل اسمك ورقم جوالك واختر كلمة مرور '
-                                    'من ٦ أحرف على الأقل لتتصفح المنتجات '
-                                    'وتطلب من جوالك.'
-                                : 'ادخل برقم جوالك وكلمة المرور التي أعطاك '
-                                    'إياها صاحب الدكان لتطلب بالدين.'
-                            : _auth.mode == AuthMode.local
-                                ? 'وضع محلي — الحسابات على هذا الجهاز فقط.'
-                                : 'تسجيل دخول عبر Supabase.',
+                        : _ownerRegisterMode
+                            ? 'أنشئ حسابك ببريدك، ثم أرسل طلب دكانك — '
+                                'يبقى بانتظار موافقة سالم قبل أن تستطيع '
+                                'الدخول.'
+                            : _customerMode
+                                ? _registerMode
+                                    ? 'سجّل اسمك ورقم جوالك واختر كلمة مرور '
+                                        'من ٦ أحرف على الأقل لتتصفح المنتجات '
+                                        'وتطلب من جوالك.'
+                                    : 'ادخل برقم جوالك وكلمة المرور التي أعطاك '
+                                        'إياها صاحب الدكان لتطلب بالدين.'
+                                : _auth.mode == AuthMode.local
+                                    ? 'وضع محلي — الحسابات على هذا الجهاز فقط.'
+                                    : 'تسجيل دخول عبر Supabase.',
                     style: Theme.of(context).textTheme.bodyMedium,
                     textAlign: TextAlign.center,
                   ),
+                  // (المرحلة 8) رمز دكان الزبون الحالي مع زر تغييره.
+                  if (_customerMode &&
+                      ShopContext.instance.shopCode != null) ...[
+                    const SizedBox(height: 12),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text(
+                          'رمز دكانك: ${ShopContext.instance.shopCode}',
+                          style: Theme.of(context).textTheme.bodyMedium,
+                        ),
+                        TextButton(
+                          onPressed: _busy
+                              ? null
+                              : () async {
+                                  await ShopContext.instance
+                                      .clearShopCode();
+                                  // عند المسح يعيد AuthGate البناء إلى
+                                  // شاشة الرمز تلقائياً.
+                                },
+                          child: const Text('تغيير'),
+                        ),
+                      ],
+                    ),
+                  ],
                   const SizedBox(height: 20),
                   if (_customerMode && _registerMode) ...[
                     TextField(
@@ -294,7 +470,8 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
                   ),
                   if ((needsSetup && !_customerMode) ||
-                      (_customerMode && _registerMode)) ...[
+                      (_customerMode && _registerMode) ||
+                      _ownerRegisterMode) ...[
                     const SizedBox(height: 12),
                     TextField(
                       controller: _confirmController,
@@ -328,17 +505,36 @@ class _LoginScreenState extends State<LoginScreen> {
                         : Text(
                             needsSetup
                                 ? 'إنشاء الحساب'
-                                : _customerMode
-                                    ? _registerMode
-                                        ? 'تسجيل'
-                                        : 'دخول الزبون'
-                                    : 'دخول',
+                                : _ownerRegisterMode
+                                    ? 'إنشاء الحساب وإرسال الطلب'
+                                    : _customerMode
+                                        ? _registerMode
+                                            ? 'تسجيل'
+                                            : 'دخول الزبون'
+                                        : 'دخول',
                           ),
                   ),
-                  if (!needsSetup && !_customerMode)
+                  if (!needsSetup && !_customerMode && !_ownerRegisterMode)
                     TextButton(
                       onPressed: _busy ? null : _forgotPassword,
                       child: const Text('نسيت كلمة المرور؟'),
+                    ),
+                  // (المرحلة 8) تسجيل صاحب دكان جديد — وضع Supabase فقط.
+                  if (!needsSetup &&
+                      !_customerMode &&
+                      _auth.mode == AuthMode.supabase)
+                    TextButton(
+                      onPressed: _busy
+                          ? null
+                          : () => setState(() {
+                                _ownerRegisterMode = !_ownerRegisterMode;
+                                _error = null;
+                              }),
+                      child: Text(
+                        _ownerRegisterMode
+                            ? 'عندي حساب — دخول المالك'
+                            : 'تسجيل صاحب دكان جديد',
+                      ),
                     ),
                   if (!needsSetup)
                     TextButton(
@@ -347,6 +543,7 @@ class _LoginScreenState extends State<LoginScreen> {
                           : () => setState(() {
                                 _customerMode = !_customerMode;
                                 _registerMode = false;
+                                _ownerRegisterMode = false;
                                 _error = null;
                               }),
                       child: Text(

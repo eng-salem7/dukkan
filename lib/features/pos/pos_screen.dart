@@ -1,5 +1,8 @@
 // شاشة نقطة البيع (الجزء ٣):
-// سلة (بحث أو باركود، تعديل كمية، إلغاء)، دفع كاش أو آجل (يلزم زبون للآجل)،
+// بيع داخل الدكان للزبون الحاضر (الكاشير) — لا طلبات واردة هنا:
+// الطلبات الواردة من جوالات الزبائن في تبويب «الطلبات».
+// سلة (بحث أو باركود، تعديل كمية، إلغاء)، دفع كاش بزر واحد
+// يُصدر الإيصال فوراً، أو بيع آجل (يلزم زبون) في قسم قابل للطي،
 // خصم المخزون فور إتمام البيع، وإيصال بعد البيع.
 // منع بيع كمية أكبر من المخزون برسالة واضحة.
 
@@ -34,6 +37,9 @@ class _PosScreenState extends State<PosScreen> {
   final _customerNameController = TextEditingController();
   var _query = '';
   String? _selectedCustomerId;
+  // قسم البيع الآجل مطوي افتراضياً: البيع الكاش هو الشائع،
+  // وحقول الزبون لا تظهر إلا لمن يبيع آجلاً فعلاً.
+  var _showCredit = false;
 
   @override
   void dispose() {
@@ -379,6 +385,7 @@ class _PosScreenState extends State<PosScreen> {
         ),
         actions: [
           FilledButton.tonalIcon(
+            key: const Key('receipt-share-pdf'),
             onPressed: () {
               Navigator.pop(context);
               _shareReceiptPdf(sale, items, customer);
@@ -387,6 +394,7 @@ class _PosScreenState extends State<PosScreen> {
             label: const Text('مشاركة PDF'),
           ),
           FilledButton(
+            key: const Key('receipt-done'),
             onPressed: () => Navigator.pop(context),
             child: const Text('تم'),
           ),
@@ -421,8 +429,37 @@ class _PosScreenState extends State<PosScreen> {
     return SingleChildScrollView(
       child: Column(
         children: [
+          // ترويسة الدور: نقطة البيع للزبون الحاضر في الدكان فقط،
+          // والطلبات الواردة من جوالات الزبائن في تبويب «الطلبات».
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(AppSpacing.md),
+            color: AppColors.goldSoft,
+            child: const Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'بيع داخل الدكان — للزبون الحاضر',
+                  style: TextStyle(
+                    fontSize: AppTextSizes.titleSmall,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.deepGreen,
+                  ),
+                ),
+                SizedBox(height: AppSpacing.xs),
+                Text(
+                  'بع للزبون الواقف أمامك هنا كاش أو آجل. أما الطلبات '
+                  'الواردة من جوالات الزبائن فتجدها في تبويب «الطلبات».',
+                  style: TextStyle(
+                    fontSize: AppTextSizes.bodySmall,
+                    color: AppColors.muted,
+                  ),
+                ),
+              ],
+            ),
+          ),
           Padding(
-            padding: const EdgeInsets.all(12),
+            padding: const EdgeInsets.all(AppSpacing.md),
             child: Row(
               children: [
                 Expanded(
@@ -436,7 +473,7 @@ class _PosScreenState extends State<PosScreen> {
                     onChanged: (value) => setState(() => _query = value),
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: AppSpacing.sm),
                 FilledButton.icon(
                   onPressed: _scanBarcode,
                   icon: const Icon(Icons.qr_code_scanner),
@@ -479,7 +516,7 @@ class _PosScreenState extends State<PosScreen> {
         ),
         const Divider(),
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
+          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
           child: Row(
             children: [
               const Text(
@@ -488,6 +525,7 @@ class _PosScreenState extends State<PosScreen> {
               ),
               const Spacer(),
               TextButton.icon(
+                key: const Key('pos-clear-cart'),
                 onPressed: _cart.isEmpty
                     ? null
                     : () => setState(_cart.clear),
@@ -548,7 +586,7 @@ class _PosScreenState extends State<PosScreen> {
                 ),
         ),
         Container(
-          padding: const EdgeInsets.all(12),
+          padding: const EdgeInsets.all(AppSpacing.md),
           decoration: BoxDecoration(
             color: AppColors.surfaceWarm,
           ),
@@ -556,57 +594,91 @@ class _PosScreenState extends State<PosScreen> {
             children: [
               Row(
                 children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _customerNameController,
-                      decoration: const InputDecoration(
-                        labelText: 'اسم زبون جديد (للبيع الآجل)',
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton.tonal(
-                    onPressed: _addCustomer,
-                    child: const Text('إضافة زبون'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              if (customers.isNotEmpty)
-                DropdownButtonFormField<String>(
-                  initialValue: customers.any((c) => c.id == _selectedCustomerId)
-                      ? _selectedCustomerId
-                      : null,
-                  decoration: const InputDecoration(
-                    labelText: 'الزبون (إلزامي للبيع الآجل)',
-                    border: OutlineInputBorder(),
-                  ),
-                  items: customers
-                      .map((c) => DropdownMenuItem(value: c.id, child: Text(c.name)))
-                      .toList(),
-                  onChanged: (value) =>
-                      setState(() => _selectedCustomerId = value),
-                ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
                   Text(
                     'الإجمالي: ${formatYer(_cart.total)}',
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
-                  const Spacer(),
-                  FilledButton(
-                    onPressed: _cart.isEmpty ? null : () => _checkout(SaleType.cash),
-                    child: const Text('دفع كاش'),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton.tonal(
-                    onPressed: _cart.isEmpty ? null : () => _checkout(SaleType.credit),
-                    child: const Text('بيع آجل (دين)'),
-                  ),
                 ],
               ),
+              const SizedBox(height: AppSpacing.sm),
+              // زر دفع واحد بارز للبيع الكاش — يخصم المخزون
+              // ويفتح الإيصال فوراً؛ بلا حقول زبون في الطريق.
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  key: const Key('pos-pay-cash'),
+                  onPressed:
+                      _cart.isEmpty ? null : () => _checkout(SaleType.cash),
+                  icon: const Icon(Icons.payments),
+                  label: const Text('دفع كاش وإصدار الإيصال'),
+                ),
+              ),
+              // البيع الآجل استثناء لا قاعدة: مطوي، ويُفتح فقط
+              // عند الحاجة، وحقول الزبون بداخله لا خارجة.
+              // (زر عادي لا ExpansionTile: فـ ExpansionTile
+              // يبني ListTile يتعارض مع خلفية هذه الحاوية
+              // الملوّنة في وضع الفحص.)
+              TextButton.icon(
+                key: const Key('pos-credit-section'),
+                onPressed: () =>
+                    setState(() => _showCredit = !_showCredit),
+                icon: Icon(
+                  _showCredit ? Icons.expand_less : Icons.expand_more,
+                ),
+                label: const Text(
+                  'بيع آجل (دين) — يحتاج زبوناً',
+                  style: TextStyle(fontSize: AppTextSizes.bodyMedium),
+                ),
+              ),
+              if (_showCredit) ...[
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _customerNameController,
+                        decoration: const InputDecoration(
+                          labelText: 'اسم زبون جديد',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.sm),
+                    FilledButton.tonal(
+                      onPressed: _addCustomer,
+                      child: const Text('إضافة زبون'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                if (customers.isNotEmpty)
+                  DropdownButtonFormField<String>(
+                    initialValue: customers.any(
+                            (c) => c.id == _selectedCustomerId)
+                        ? _selectedCustomerId
+                        : null,
+                    decoration: const InputDecoration(
+                      labelText: 'الزبون (إلزامي للبيع الآجل)',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: customers
+                        .map((c) => DropdownMenuItem(
+                            value: c.id, child: Text(c.name)))
+                        .toList(),
+                    onChanged: (value) =>
+                        setState(() => _selectedCustomerId = value),
+                  ),
+                const SizedBox(height: AppSpacing.sm),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.tonal(
+                    key: const Key('pos-pay-credit'),
+                    onPressed: _cart.isEmpty
+                        ? null
+                        : () => _checkout(SaleType.credit),
+                    child: const Text('تأكيد البيع الآجل'),
+                  ),
+                ),
+              ],
             ],
           ),
         ),

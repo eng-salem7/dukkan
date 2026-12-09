@@ -9,6 +9,7 @@ import 'core/auth_service.dart';
 import 'core/customer_auth.dart';
 import 'core/hive_encryption.dart';
 import 'core/local_store.dart';
+import 'core/shop_context.dart';
 import 'core/supabase_config.dart';
 import 'core/sync_service.dart';
 
@@ -58,6 +59,8 @@ Future<void> main() async {
   unawaited(
     SyncService().pullAll(
       customerPhone: CustomerAuthService.instance.customer?.phone,
+      // (المرحلة 8) كتالوج دكان الزبون من رمزه المحفوظ فقط.
+      shopCode: ShopContext.instance.shopCode,
     ),
   );
   runApp(const DukkanApp());

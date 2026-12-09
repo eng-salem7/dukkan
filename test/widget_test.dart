@@ -397,4 +397,171 @@ void main() {
     // والزبون الموافق عليه يظهر في قائمة زبائن المالك.
     expect(find.text('أحمد'), findsOneWidget);
   });
+
+  testWidgets('بيع الكاشير كاش من نقطة البيع حتى الإيصال بزر دفع واحد',
+      (tester) async {
+    await tester.runAsync(signInAsOwner);
+    await tester.runAsync(() async {
+      await ProductsRepository().addProduct(
+        Product(
+          id: 'prod-1',
+          categoryId: '',
+          name: 'سكر',
+          priceYer: 1000,
+          stock: 10,
+        ),
+      );
+    });
+    await tester.pumpWidget(const DukkanApp());
+    await tester.pumpAndSettle();
+    // نقطة البيع هي التبويب الافتراضي، وترويستها توضح دورها
+    // مقابل تبويب الطلبات.
+    expect(find.text('دكان — نقطة البيع'), findsOneWidget);
+    expect(
+      find.text('بيع داخل الدكان — للزبون الحاضر'),
+      findsOneWidget,
+    );
+    expect(find.text('مسح باركود'), findsOneWidget);
+    await tester.tap(find.text('سكر'));
+    await tester.pump();
+    expect(find.textContaining('الإجمالي:'), findsOneWidget);
+    // زر الدفع أسفل الشاشة القابلة للتمرير — أظهره أولاً.
+    await tester.ensureVisible(find.byKey(const Key('pos-pay-cash')));
+    await tester.pumpAndSettle();
+    await runReal(
+      tester,
+      () async => tester.tap(find.byKey(const Key('pos-pay-cash'))),
+      waitFor: () =>
+          ProductsRepository().findById('prod-1')!.stock == 9,
+    );
+    await tester.pumpAndSettle();
+    // الإيصال يظهر فوراً بعد الدفع.
+    expect(find.text('إيصال البيع'), findsOneWidget);
+    expect(find.textContaining('الإجمالي: ١٬٠٠٠ ر.ي.'), findsWidgets);
+    await tester.tap(find.byKey(const Key('receipt-done')));
+    await tester.pumpAndSettle();
+    expect(find.text('إيصال البيع'), findsNothing);
+    expect(
+      find.text('السلة فارغة — أضف منتجات من الأعلى'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('إضافة منتج بالحقول الضرورية فقط من تبويب المنتجات',
+      (tester) async {
+    await tester.runAsync(signInAsOwner);
+    await tester.pumpWidget(const DukkanApp());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('المنتجات').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('إضافة منتج'));
+    await tester.pumpAndSettle();
+    // الضروري أولاً، وزر المسح بجانب الباركود، والثانوي مطوي.
+    expect(find.byKey(const Key('product-form-name')), findsOneWidget);
+    expect(find.byKey(const Key('product-form-price')), findsOneWidget);
+    expect(find.byKey(const Key('product-form-barcode')), findsOneWidget);
+    expect(find.byKey(const Key('product-form-scan')), findsOneWidget);
+    expect(find.text('تفاصيل إضافية (اختياري)'), findsOneWidget);
+    await tester.enterText(
+      find.byKey(const Key('product-form-name')),
+      'سكر',
+    );
+    await tester.enterText(
+      find.byKey(const Key('product-form-price')),
+      '1000',
+    );
+    await tester.enterText(
+      find.byKey(const Key('product-form-barcode')),
+      '622300000001',
+    );
+    await runReal(
+      tester,
+      () async =>
+          tester.tap(find.byKey(const Key('product-form-save'))),
+      waitFor: () => ProductsRepository()
+          .listProducts()
+          .any((p) => p.name == 'سكر'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('سكر'), findsOneWidget);
+    expect(find.textContaining('622300000001'), findsOneWidget);
+  });
+
+  testWidgets('تأكيد طلب بزر واحد في كل خطوة حتى التوصيل',
+      (tester) async {
+    await tester.runAsync(() async {
+      final customer = await seedCustomer();
+      final cart = Cart();
+      final product = ProductsRepository().findById('prod-1')!;
+      cart.add(product, qty: 2);
+      final created = await OrdersService().createOrder(
+        customer: customer,
+        cart: cart,
+        method: OrderMethod.delivery,
+        address: 'شارع حدة',
+      );
+      expect(created.isOk, isTrue);
+    });
+    await tester.runAsync(() async {
+      final signedIn = await AuthService.instance.signIn(
+        email: 'owner@dukkan.ye',
+        password: 'owner123',
+      );
+      expect(signedIn.isOk, isTrue);
+    });
+    await tester.pumpWidget(const DukkanApp());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('الطلبات'));
+    await tester.pumpAndSettle();
+    // زر واحد واضح وخطوته مكتوبة فوقه.
+    expect(
+      find.text('الخطوة التالية: تأكيد الطلب (يخصم المخزون)'),
+      findsOneWidget,
+    );
+    expect(find.widgetWithText(FilledButton, 'تأكيد'), findsOneWidget);
+    await runReal(
+      tester,
+      () async => tester.tap(find.widgetWithText(FilledButton, 'تأكيد')),
+      waitFor: () =>
+          OrdersService().listOrders().first.status ==
+          OrderStatus.confirmed,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('مؤكد'), findsOneWidget);
+    expect(find.text('الخطوة التالية: تجهيز الطلب'), findsOneWidget);
+    await runReal(
+      tester,
+      () async => tester.tap(find.widgetWithText(FilledButton, 'جاهز')),
+      waitFor: () =>
+          OrdersService().listOrders().first.status == OrderStatus.ready,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('جاهز'), findsOneWidget);
+    expect(find.text('الخطوة التالية: إتمام التوصيل'), findsOneWidget);
+    await runReal(
+      tester,
+      () async =>
+          tester.tap(find.widgetWithText(FilledButton, 'تم التوصيل')),
+      waitFor: () =>
+          OrdersService().listOrders().first.status ==
+          OrderStatus.delivered,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('تم التوصيل/الاستلام'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, 'تأكيد'), findsNothing);
+  });
+
+  testWidgets('التبويب الافتراضي نقطة البيع والطلبات تليه مباشرة',
+      (tester) async {
+    await tester.runAsync(signInAsOwner);
+    await tester.pumpWidget(const DukkanApp());
+    await tester.pumpAndSettle();
+    expect(find.text('دكان — نقطة البيع'), findsOneWidget);
+    await tester.tap(find.text('الطلبات'));
+    await tester.pumpAndSettle();
+    expect(find.text('دكان — الطلبات'), findsOneWidget);
+    await tester.tap(find.text('المنتجات'));
+    await tester.pumpAndSettle();
+    expect(find.text('دكان — المنتجات'), findsOneWidget);
+  });
 }

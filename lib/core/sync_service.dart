@@ -7,8 +7,19 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'auth_service.dart';
 import 'local_store.dart';
+import 'models.dart';
 import 'product_image_sync.dart';
+import 'sale_validation.dart';
+import 'shop_context.dart';
 import 'supabase_config.dart';
+
+/// هل الخطأ تعارض قيد فريد في قاعدة البيانات (PostgREST 23505)؟
+/// يُستخدم لتمييز رفض الخادم لإدخال مكرر (مثل تكرار جوال زبون
+/// في دكانه بعد تطبيق ترحيل 0007) عن أخطاء الشبكة العابرة.
+bool isUniqueViolation(Object error) {
+  if (error is PostgrestException) return error.code == '23505';
+  return false;
+}
 
 enum SyncResult { synced, queuedOffline, notConfigured, failed }
 
@@ -33,17 +44,40 @@ const Set<String> neverSyncedFields = {'pin_hash', 'pin_salt'};
 /// يجهّز صفاً للمزامنة: يحذف الحقول المحظورة من حمولة جدول
 /// customers، ثم يختم الصف بمعرّف المالك الحالي. الصف المحلي
 /// نفسه لا يُمسّ — الحذف من نسخة الحمولة فقط.
+/// و[shopId] (المرحلة 8) يختم صفوف جداول الدكان بمعرّف دكانه
+/// إن لم تحمل واحداً أصلاً؛ فسياسات المالك في ترحيل 0006
+/// تقبل الكتابة داخل دكانه فقط (shop_id = my_shop_id()).
 Map<String, dynamic> sanitizeRowForSync(
   String table,
   Map<String, dynamic> row,
-  String? shopOwnerId,
-) {
+  String? shopOwnerId, {
+  String? shopId,
+}) {
   var payload = Map<String, dynamic>.from(row);
   if (table == Boxes.customers) {
     payload.removeWhere((key, _) => neverSyncedFields.contains(key));
   }
+  if (shopId != null &&
+      shopId.isNotEmpty &&
+      shopScopedTables.contains(table)) {
+    final current = payload['shop_id'];
+    if (current is! String || current.isEmpty) {
+      payload['shop_id'] = shopId;
+    }
+  }
   return stampOwnerId(payload, shopOwnerId);
 }
+
+/// جداول الدكان التي تحمل عمود shop_id (ترحيل 0006).
+/// بنود الفواتير وأصناف الطلبات ودفتر الديون تتبع جداولها
+/// الأب فلا عمود لها ولا ختم مباشر هنا.
+const Set<String> shopScopedTables = {
+  Boxes.categories,
+  Boxes.products,
+  Boxes.customers,
+  Boxes.orders,
+  Boxes.sales,
+};
 
 /// هل النص UUID صالح؟
 bool isUuid(String value) => RegExp(
@@ -78,17 +112,37 @@ typedef PullFetcher = Future<List<Map<String, dynamic>>> Function(
   Map<String, dynamic> filters,
 );
 
+/// جالب كتالوج دكان عبر دالة get_shop_catalog (المرحلة 8):
+/// يعيد {'products': [...], 'categories': [...]} لدكان معتمد
+/// صاحب الرمز، بلا cost_price. الافتراضي يستدعي RPC فعلياً.
+typedef CatalogRpcFetcher = Future<Map<String, dynamic>> Function(
+  String shopCode,
+);
+
+/// جالب طلبات زبون عبر دالتي get_my_orders و
+/// get_my_order_items (المرحلة 8): طلبات جوال معيّن في دكان
+/// معتمد صاحب الرمز فقط، مع أصنافها.
+typedef MyOrdersRpcFetcher =
+    Future<({List<Map<String, dynamic>> orders, List<Map<String, dynamic>> items})>
+        Function(String phone, String shopCode);
+
 /// خدمة مزامنة بسيطة وقابلة للاختبار دون شبكة.
 class SyncService {
   SyncService({
     LocalStore? store,
     this._client,
     String? Function()? shopOwnerIdProvider,
+    String? Function()? shopIdProvider,
     this._imageSync,
     PullFetcher? pullFetcher,
+    CatalogRpcFetcher? catalogRpcFetcher,
+    MyOrdersRpcFetcher? myOrdersRpcFetcher,
   })  : _store = store ?? LocalStore.instance,
         _shopOwnerIdProviderOverride = shopOwnerIdProvider,
-        _pullFetcherOverride = pullFetcher;
+        _shopIdProviderOverride = shopIdProvider,
+        _pullFetcherOverride = pullFetcher,
+        _catalogRpcFetcherOverride = catalogRpcFetcher,
+        _myOrdersRpcFetcherOverride = myOrdersRpcFetcher;
 
   final LocalStore _store;
   final SupabaseClient? _client;
@@ -103,8 +157,19 @@ class SyncService {
   /// يزوّد معرّف مالك الدكان لختم الصفوف؛ الافتراضي من المستخدم الحالي.
   final String? Function()? _shopOwnerIdProviderOverride;
 
+  /// يزوّد معرّف الدكان لختم الصفوف؛ الافتراضي من سياق الدكان
+  /// (دكان المالك المسجّل، ثم دكان الزبون من رمزه).
+  final String? Function()? _shopIdProviderOverride;
+
   /// جلب السحب؛ الافتراضي من عميل Supabase الفعلي.
   final PullFetcher? _pullFetcherOverride;
+
+  /// جلب كتالوج RPC؛ الافتراضي يستدعي get_shop_catalog.
+  final CatalogRpcFetcher? _catalogRpcFetcherOverride;
+
+  /// جلب طلبات الزبون RPC؛ الافتراضي يستدعي get_my_orders
+  /// وget_my_order_items.
+  final MyOrdersRpcFetcher? _myOrdersRpcFetcherOverride;
 
   /// معرّف مالك الدكان لختم الصفوف: حساب المالك المسجّل أولاً،
   /// ثم معرّف المالك المعرَف من الكتالوج المسحوب (لأجهزة الزبائن
@@ -113,6 +178,17 @@ class SyncService {
     final override = _shopOwnerIdProviderOverride;
     if (override != null) return override();
     return AuthService.instance.shopOwnerId ?? _catalogOwnerId();
+  }
+
+  /// معرّف الدكان الحالي لختم الصفوف (المرحلة 8).
+  String? _shopId() {
+    final override = _shopIdProviderOverride;
+    if (override != null) return override();
+    try {
+      return ShopContext.instance.currentShopId();
+    } catch (_) {
+      return null;
+    }
   }
 
   /// هل المالك مسجّل دخوله على هذا الجهاز؟ (يقرر فرع السحب:
@@ -142,6 +218,27 @@ class SyncService {
   /// عدد العمليات المعلّقة في الطابور.
   int get pendingCount => _store.syncQueue.length;
 
+  /// هل فاتورة مغلقة يطابق إجماليها مجموع بنودها المحلية؟
+  /// (المرحلة 9 — تصليب) حارس ما قبل المزامنة: فاتورة مغلقة
+  /// بلا بنود محلية أو بإجمالي مخالف لا تُدفع إلى الخادم.
+  bool _finalSaleMatchesLocalItems(
+    String saleId,
+    Map<String, dynamic> saleRow,
+  ) {
+    try {
+      final sale = Sale.fromMap(saleRow);
+      final items = _store
+          .readAll(Boxes.saleItems)
+          .map(SaleItem.fromMap)
+          .where((item) => item.saleId == saleId)
+          .toList();
+      return validateSaleTotal(sale, items) == null;
+    } catch (_) {
+      // صف تالف لا يُدفع إلى الخادم — يبقى في الطابور.
+      return false;
+    }
+  }
+
   /// يدفع كل العمليات المعلّقة إلى Supabase.
   /// يعيد عدد ما تمت مزامنته بنجاح.
   Future<int> syncAll() async {
@@ -169,16 +266,39 @@ class SyncService {
             await _store.syncQueue.delete(key);
             continue;
           }
+          // (المرحلة 9 — تصليب) فاتورة مغلقة لا يُطابق إجماليها
+          // بنودها المحلية لا تُدفع إلى الخادم أصلاً: تبقى في
+          // الطابور حتى تُصحَّح بنودها محلياً، فلا يرفضها محفّز
+          // الخادم عند كل محاولة. والفاتورة غير المغلقة تُدفع
+          // كما هي (حال وسيطة أثناء المزامنة).
+          if (table == Boxes.sales) {
+            final map = Map<String, dynamic>.from(row as Map);
+            if (map['is_final'] == true &&
+                !_finalSaleMatchesLocalItems(id, map)) {
+              continue;
+            }
+          }
           final stamped = sanitizeRowForSync(
             table,
             Map<String, dynamic>.from(row as Map),
             _shopOwnerId(),
+            shopId: _shopId(),
           );
           await client.from(table).upsert(stamped);
         }
         await _store.syncQueue.delete(key);
         synced++;
-      } catch (_) {
+      } catch (e) {
+        // تعارض قيد فريد (مثل تكرار جوال زبون في دكانه بعد
+        // تطبيق ترحيل 0007): إعادة المحاولة لن تنجح أبداً،
+        // فتُسقَط العملية من الطابور حتى لا تُعاد إلى الأبد.
+        // والصف المحلي نفسه يبقى محلياً فقط (لا يُحذف)،
+        // فيراه المالك على جهازه دون أن يصل إلى السحابة.
+        if (operation != 'delete' &&
+            table == Boxes.customers &&
+            isUniqueViolation(e)) {
+          await _store.syncQueue.delete(key);
+        }
         // تبقى العملية في الطابور للمحاولة التالية.
         continue;
       }
@@ -268,16 +388,106 @@ class SyncService {
   /// يسحب الكتالوج من Supabase إلى Hive المحلي.
   /// [customerPhone] رقم جوال الزبون الحالي لسحب طلباته فقط
   /// (جهاز الزبون)؛ وجهاز المالك يسحب كل الطلبات وأصنافها.
+  /// [shopCode] رمز دكان الزبون (المرحلة 8): معه يُسحب
+  /// الكتالوج عبر دالة get_shop_catalog (بلا cost_price)
+  /// والطلبات عبر get_my_orders/get_my_order_items — فلا يرى
+  /// زبون دكان منتجات دكان آخر ولا طلباته. وبلا رمز يعمل
+  /// المسار القديم (جداول مباشرة) كما قبل.
+  /// عند فشل استدعاء RPC (ومنها قبل تطبيق ترحيل 0006 حياً)
+  /// يعود السحب إلى المسار القديم بدل رمي استثناء.
   /// كل جدول يُسحب مستقلاً: فشل جدول لا يمنع سحب غيره ولا يرمي
   /// استثناءً أبداً — يعمل التطبيق أوفلاين بما لديه محلياً.
-  Future<PullResult> pullAll({String? customerPhone}) async {
-    if (_supabase == null && _pullFetcherOverride == null) {
+  Future<PullResult> pullAll({String? customerPhone, String? shopCode}) async {
+    if (_supabase == null &&
+        _pullFetcherOverride == null &&
+        _catalogRpcFetcherOverride == null &&
+        _myOrdersRpcFetcherOverride == null) {
       return const PullResult();
     }
+    final code = shopCode ?? _savedShopCode();
     var categories = 0;
     var products = 0;
     var orders = 0;
     var items = 0;
+    if (code != null && code.isNotEmpty) {
+      // مسار الرمز (المرحلة 8): كتالوج RPC لدكان واحد فقط.
+      try {
+        final catalog = await _fetchCatalogRpc(code);
+        categories = _mergeRows(
+          Boxes.categories,
+          _rowsOf(catalog['categories']),
+        );
+        products = _mergeRows(
+          Boxes.products,
+          _rowsOf(catalog['products']),
+        );
+      } catch (_) {
+        // رجوع للمسار القديم (قبل تطبيق ترحيل 0006 حياً).
+        final legacy = await _pullCatalogLegacy();
+        categories = legacy.$1;
+        products = legacy.$2;
+      }
+    } else {
+      final legacy = await _pullCatalogLegacy();
+      categories = legacy.$1;
+      products = legacy.$2;
+    }
+    final phone = customerPhone?.trim() ?? '';
+    if (_isOwnerSignedIn()) {
+      // جهاز المالك (مسجّل): كل الطلبات وأصنافها — وRLS في
+      // الخادم تقصره على دكانه (shop_id = my_shop_id()).
+      try {
+        final rows = await _fetch(Boxes.orders, const {});
+        orders = _mergeRows(Boxes.orders, rows);
+        items = await _pullOrderItems(
+          rows.map((row) => row['id']).whereType<String>().toList(),
+        );
+      } catch (_) {
+        // تبقى الطلبات المحلية كما هي.
+      }
+    } else if (phone.isNotEmpty) {
+      if (code != null && code.isNotEmpty) {
+        // جهاز الزبون مع رمز: طلباته في دكانه فقط عبر RPC.
+        try {
+          final mine = await _fetchMyOrdersRpc(phone, code);
+          orders = _mergeRows(Boxes.orders, mine.orders);
+          items = _mergeRows(Boxes.orderItems, mine.items);
+        } catch (_) {
+          // رجوع للمسار القديم (فلترة رقم الجوال).
+          final pulled = await _pullCustomerOrdersLegacy(phone);
+          orders = pulled.$1;
+          items = pulled.$2;
+        }
+      } else {
+        final pulled = await _pullCustomerOrdersLegacy(phone);
+        orders = pulled.$1;
+        items = pulled.$2;
+      }
+    }
+    return PullResult(
+      categories: categories,
+      products: products,
+      orders: orders,
+      orderItems: items,
+      configured: true,
+    );
+  }
+
+  /// رمز الدكان المحفوظ محلياً (سياق الدكان)؛ null بلا رمز
+  /// أو إن تعذّرت قراءة الجلسة.
+  String? _savedShopCode() {
+    try {
+      return ShopContext.instance.shopCode;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// يسحب الكتالوج بالمسار القديم (جداول مباشرة)؛ يعيد
+  /// (فئات، منتجات). يُستخدم بلا رمز، أو رجوعاً عند فشل RPC.
+  Future<(int, int)> _pullCatalogLegacy() async {
+    var categories = 0;
+    var products = 0;
     try {
       categories = _mergeRows(
         Boxes.categories,
@@ -296,37 +506,65 @@ class SyncService {
     } catch (_) {
       // يبقى الكتالوج المحلي كما هو.
     }
-    final phone = customerPhone?.trim() ?? '';
-    if (_isOwnerSignedIn()) {
-      // جهاز المالك (مسجّل): كل الطلبات وأصنافها.
-      try {
-        final rows = await _fetch(Boxes.orders, const {});
-        orders = _mergeRows(Boxes.orders, rows);
-        items = await _pullOrderItems(
-          rows.map((row) => row['id']).whereType<String>().toList(),
-        );
-      } catch (_) {
-        // تبقى الطلبات المحلية كما هي.
-      }
-    } else if (phone.isNotEmpty) {
-      // جهاز الزبون: طلباته هو فقط (بفلترة رقم الجوال).
-      try {
-        final rows =
-            await _fetch(Boxes.orders, {'customer_phone': phone});
-        orders = _mergeRows(Boxes.orders, rows);
-        items = await _pullOrderItems(
-          rows.map((row) => row['id']).whereType<String>().toList(),
-        );
-      } catch (_) {
-        // تبقى الطلبات المحلية كما هي.
-      }
+    return (categories, products);
+  }
+
+  /// يسحب طلبات زبون بالمسار القديم (فلترة رقم الجوال)؛
+  /// يعيد (طلبات، أصناف).
+  Future<(int, int)> _pullCustomerOrdersLegacy(String phone) async {
+    try {
+      final rows = await _fetch(Boxes.orders, {'customer_phone': phone});
+      final orders = _mergeRows(Boxes.orders, rows);
+      final items = await _pullOrderItems(
+        rows.map((row) => row['id']).whereType<String>().toList(),
+      );
+      return (orders, items);
+    } catch (_) {
+      return (0, 0);
     }
-    return PullResult(
-      categories: categories,
-      products: products,
-      orders: orders,
-      orderItems: items,
-      configured: true,
+  }
+
+  /// يحوّل قيمة JSON (قائمة صفوف أو غيرها) إلى قائمة صفوف.
+  List<Map<String, dynamic>> _rowsOf(Object? value) {
+    if (value is! List) return [];
+    return value
+        .whereType<Map>()
+        .map((row) => Map<String, dynamic>.from(row))
+        .toList();
+  }
+
+  /// يستدعي دالة get_shop_catalog (أو الجالب المحقون).
+  Future<Map<String, dynamic>> _fetchCatalogRpc(String shopCode) async {
+    final fetcher = _catalogRpcFetcherOverride;
+    if (fetcher != null) return fetcher(shopCode);
+    final client = _supabase;
+    if (client == null) throw StateError('Supabase غير مهيأ');
+    final result = await client.rpc(
+      'get_shop_catalog',
+      params: {'shop_code': shopCode},
+    );
+    return Map<String, dynamic>.from(result as Map);
+  }
+
+  /// يستدعي دالتي get_my_orders وget_my_order_items
+  /// (أو الجالب المحقون).
+  Future<({List<Map<String, dynamic>> orders, List<Map<String, dynamic>> items})>
+      _fetchMyOrdersRpc(String phone, String shopCode) async {
+    final fetcher = _myOrdersRpcFetcherOverride;
+    if (fetcher != null) return fetcher(phone, shopCode);
+    final client = _supabase;
+    if (client == null) throw StateError('Supabase غير مهيأ');
+    final orderRows = await client.rpc(
+      'get_my_orders',
+      params: {'phone': phone, 'shop_code': shopCode},
+    );
+    final itemRows = await client.rpc(
+      'get_my_order_items',
+      params: {'phone': phone, 'shop_code': shopCode},
+    );
+    return (
+      orders: _rowsOf(orderRows),
+      items: _rowsOf(itemRows),
     );
   }
 

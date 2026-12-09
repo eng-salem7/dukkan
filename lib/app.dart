@@ -5,6 +5,7 @@ import 'core/auth_service.dart';
 import 'core/formatting.dart';
 import 'core/supabase_config.dart';
 import 'core/theme.dart';
+import 'features/admin/shop_requests_screen.dart';
 import 'features/auth/auth_gate.dart';
 import 'features/barcode/barcode_catalog_screen.dart';
 import 'features/debts/debts_screen.dart';
@@ -73,60 +74,74 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  var _index = 1;
+  var _index = 0;
 
-  /// تبويبات المالك الستة: المنتجات، نقطة البيع، الديون، التقارير،
-  /// الباركود، الطلبات.
-  static const _titles = [
-    'المنتجات',
-    'نقطة البيع',
-    'الديون',
-    'التقارير',
-    'الباركود',
-    'الطلبات',
-  ];
+  /// تبويبات المالك الستة بترتيب الاستخدام اليومي: نقطة البيع أولاً
+  /// (البيع للزبون الحاضر هو العمل المتكرر)، ثم الطلبات الواردة
+  /// من جوالات الزبائن، ثم المنتجات، ثم الديون، ثم التقارير،
+  /// ثم الباركود (أداة تُستخدم عند الحاجة لا كل يوم).
+  /// والمدير (سالم، is_admin) يرى تبويباً سابعاً «الدكاكين»
+  /// لطلبات الدكاكين الجديدة (المرحلة 8).
+  bool get _isAdmin => AuthService.instance.user?.isAdmin ?? false;
 
-  static const _pages = [
-    ProductsScreen(),
-    PosScreen(),
-    DebtsScreen(),
-    ReportsScreen(),
-    BarcodeCatalogScreen(),
-    OwnerOrdersScreen(),
-  ];
+  List<String> get _titles => [
+        'نقطة البيع',
+        'الطلبات',
+        'المنتجات',
+        'الديون',
+        'التقارير',
+        'الباركود',
+        if (_isAdmin) 'الدكاكين',
+      ];
 
-  static const _navItems = [
-    BottomNavigationBarItem(
-      icon: Icon(Icons.inventory_2),
-      label: 'المنتجات',
-    ),
-    BottomNavigationBarItem(
-      icon: Icon(Icons.point_of_sale),
-      label: 'نقطة البيع',
-    ),
-    BottomNavigationBarItem(
-      icon: Icon(Icons.book),
-      label: 'الديون',
-    ),
-    BottomNavigationBarItem(
-      icon: Icon(Icons.bar_chart),
-      label: 'التقارير',
-    ),
-    BottomNavigationBarItem(
-      icon: Icon(Icons.qr_code_scanner),
-      label: 'الباركود',
-    ),
-    BottomNavigationBarItem(
-      icon: Icon(Icons.receipt_long),
-      label: 'الطلبات',
-    ),
-  ];
+  List<Widget> get _pages => [
+        const PosScreen(),
+        const OwnerOrdersScreen(),
+        const ProductsScreen(),
+        const DebtsScreen(),
+        const ReportsScreen(),
+        const BarcodeCatalogScreen(),
+        if (_isAdmin) const ShopRequestsScreen(),
+      ];
+
+  List<BottomNavigationBarItem> get _navItems => [
+        const BottomNavigationBarItem(
+          icon: Icon(Icons.point_of_sale),
+          label: 'نقطة البيع',
+        ),
+        const BottomNavigationBarItem(
+          icon: Icon(Icons.receipt_long),
+          label: 'الطلبات',
+        ),
+        const BottomNavigationBarItem(
+          icon: Icon(Icons.inventory_2),
+          label: 'المنتجات',
+        ),
+        const BottomNavigationBarItem(
+          icon: Icon(Icons.book),
+          label: 'الديون',
+        ),
+        const BottomNavigationBarItem(
+          icon: Icon(Icons.bar_chart),
+          label: 'التقارير',
+        ),
+        const BottomNavigationBarItem(
+          icon: Icon(Icons.qr_code_scanner),
+          label: 'الباركود',
+        ),
+        if (_isAdmin)
+          const BottomNavigationBarItem(
+            icon: Icon(Icons.store),
+            label: 'الدكاكين',
+          ),
+      ];
 
   @override
   void initState() {
     super.initState();
-    // الافتراضي: نقطة البيع (تبويب ١).
-    _index = 1;
+    // الافتراضي: نقطة البيع (تبويب ٠) — أول ما يحتاجه صاحب
+    // الدكان عند فتح التطبيق كل يوم.
+    _index = 0;
   }
 
   Future<void> _signOut() async {

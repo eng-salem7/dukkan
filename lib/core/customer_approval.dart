@@ -8,12 +8,15 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'auth_service.dart';
 import 'local_store.dart';
 import 'models.dart';
+import 'shop_context.dart';
 import 'supabase_config.dart';
 import 'sync_service.dart';
 
 /// دالة فحص موافقة قابلة للحقن: تعيد true إن وافق المالك
-/// على رقم الجوال (تستدعي دالة check_customer_approval).
-typedef ApprovalChecker = Future<bool> Function(String phone);
+/// على رقم الجوال في دكان معيّن (تستدعي دالة
+/// check_customer_approval بمعرّف الدكان — ترحيل 0006).
+/// [shopId] معرّف الدكان، أو null بلا نطاق دكان.
+typedef ApprovalChecker = Future<bool> Function(String phone, String? shopId);
 
 /// جالب طلبات انضمام معلّقة قابل للحقن: صفوف زبائن بلا موافقة
 /// من السحابة (المسجّلون من أجهزة الزبائن، owner_id فارغ).
@@ -63,13 +66,15 @@ class CustomerApprovalService {
   }
 
   /// يفحص موافقة المالك على زبون برقم جواله عبر دالة
-  /// check_customer_approval في Supabase.
+  /// check_customer_approval في Supabase — داخل دكانه
+  /// (ترحيل 0006: بمعرّف الدكان، فموافقة دكان لا تعبُر إلى
+  /// دكان آخر).
   /// بلا ربط أو بلا اتصال أو عند فشل الفحص يعيد القيمة
   /// المحلية (isApproved) — فالوضع المحلي بلا موافقة من الخادم.
   /// عند نجاح الفحص تُحدَّث القيمة المحلية لتطابق الخادم
   /// (بلا مزامنة: القيمة المحلية لا تُدفع إلى السحابة).
   Future<bool> checkApproval(Customer customer) async {
-    final approved = await _checkRemote(customer.phone);
+    final approved = await _checkRemote(customer);
     if (approved == null) return customer.isApproved;
     if (approved != customer.isApproved) {
       final updated = customer.copyWith(isApproved: approved);
@@ -78,22 +83,53 @@ class CustomerApprovalService {
     return approved;
   }
 
+  /// معرّف دكان الزبون لفحص الموافقة: من سجله، ثم من سياق
+  /// الدكان (محلول من رمزه)، ثم حلّ الرمز عبر الخادم.
+  Future<String?> _shopIdFor(Customer customer) async {
+    if (customer.shopId.isNotEmpty) return customer.shopId;
+    try {
+      final context = ShopContext.instance;
+      final saved = context.customerShopId;
+      if (saved != null && saved.isNotEmpty) return saved;
+      final code = context.shopCode;
+      if (code == null || code.isEmpty) return null;
+      return await context.resolveShopId(code);
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// فحص الموافقة عن بُعد؛ null عند غياب الربط أو فشل الاستدعاء.
-  Future<bool?> _checkRemote(String phone) async {
+  Future<bool?> _checkRemote(Customer customer) async {
+    final shopId = await _shopIdFor(customer);
     final checker = _approvalCheckerOverride;
     if (checker != null) {
       try {
-        return await checker(phone);
+        return await checker(customer.phone, shopId);
       } catch (_) {
         return null;
       }
     }
     final client = _supabase;
     if (client == null) return null;
+    // المسار الجديد (ترحيل 0006): فحص داخل الدكان.
+    if (shopId != null && shopId.isNotEmpty) {
+      try {
+        final result = await client.rpc(
+          'check_customer_approval',
+          params: {'phone': customer.phone, 'shop_id': shopId},
+        );
+        return result == true;
+      } catch (_) {
+        return null;
+      }
+    }
+    // رجوع للمسار القديم (قبل تطبيق ترحيل 0006 حياً):
+    // الدالة أحادية المعامل (phone فقط).
     try {
       final result = await client.rpc(
         'check_customer_approval',
-        params: {'phone': phone},
+        params: {'phone': customer.phone},
       );
       return result == true;
     } catch (_) {
@@ -127,7 +163,7 @@ class CustomerApprovalService {
   }
 
   /// يجلب طلبات الانضمام من السحابة (المالك المصدّق فقط يراها
-  /// عبر سياسة owner_read_self_registered_customers).
+  /// عبر سياسة owner_all_customers المقصورة على دكانه).
   /// بلا ربط أو بلا اتصال يعيد قائمة فارغة دون رمي استثناء.
   Future<List<Customer>> _fetchPendingRemote() async {
     final fetcher = _pendingFetcherOverride;
@@ -138,11 +174,22 @@ class CustomerApprovalService {
     final client = _supabase;
     if (client == null) return [];
     try {
-      final rows = await client
+      var query = client
           .from('customers')
           .select()
           .isFilter('owner_id', null)
           .eq('is_approved', false);
+      // حصر بدكان المالك عند معرفته (RLS يقصره أصلاً).
+      String? shopId;
+      try {
+        shopId = ShopContext.instance.ownerShopId;
+      } catch (_) {
+        shopId = null;
+      }
+      if (shopId != null && shopId.isNotEmpty) {
+        query = query.eq('shop_id', shopId);
+      }
+      final rows = await query;
       return rows
           .map((row) => Customer.fromMap(Map<String, dynamic>.from(row)))
           .toList();
@@ -152,7 +199,8 @@ class CustomerApprovalService {
   }
 
   /// موافقة المالك على طلب انضمام: تختم الزبون بمعرّف المالك
-  /// وتفعّله فيظهر في قائمة زبائن المالك كالمعتاد.
+  /// وتفعّله فيظهر في قائمة زبائن المالك كالمعتاد — داخل
+  /// دكانه فقط (تُختم الموافقة أيضاً بمعرّف دكانه عند معرفته).
   /// متصلاً: تحديث مباشر في Supabase (فشلُه يظهر فوراً برسالة
   /// واضحة) ثم دمج الصف محلياً.
   /// بلا ربط: موافقة محلية فقط تُدفع إلى السحابة عند توفر
@@ -173,9 +221,22 @@ class CustomerApprovalService {
       );
     }
     try {
+      final payload = <String, dynamic>{
+        'is_approved': true,
+        'owner_id': ownerId,
+      };
+      String? shopId;
+      try {
+        shopId = ShopContext.instance.ownerShopId;
+      } catch (_) {
+        shopId = null;
+      }
+      if (shopId != null && shopId.isNotEmpty) {
+        payload['shop_id'] = shopId;
+      }
       await client
           .from('customers')
-          .update({'is_approved': true, 'owner_id': ownerId})
+          .update(payload)
           .eq('id', request.id);
     } catch (_) {
       return const ApprovalResult.error(

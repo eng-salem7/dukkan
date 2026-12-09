@@ -13,6 +13,7 @@ class AppUser {
     required this.id,
     required this.email,
     this.isActive = true,
+    this.isAdmin = false,
     DateTime? createdAt,
   }) : createdAt = createdAt ?? DateTime.now();
 
@@ -26,6 +27,10 @@ class AppUser {
   /// false تعني الحساب معطّل ولا يستطيع الدخول.
   final bool isActive;
 
+  /// مدير المنصة (سالم): يوافق على طلبات الدكاكين الجديدة
+  /// ويرفضها (ترحيل 0006 — profiles.is_admin).
+  final bool isAdmin;
+
   final DateTime createdAt;
 
   /// معرّف الدكان الذي تنتمي إليه سجلات هذا المستخدم: نفسه دائماً.
@@ -34,11 +39,13 @@ class AppUser {
   AppUser copyWith({
     String? email,
     bool? isActive,
+    bool? isAdmin,
   }) =>
       AppUser(
         id: id,
         email: email ?? this.email,
         isActive: isActive ?? this.isActive,
+        isAdmin: isAdmin ?? this.isAdmin,
         createdAt: createdAt,
       );
 
@@ -46,6 +53,7 @@ class AppUser {
         'id': id,
         'email': email,
         'is_active': isActive,
+        'is_admin': isAdmin,
         'created_at': createdAt.toIso8601String(),
       };
 
@@ -53,6 +61,7 @@ class AppUser {
         id: map['id'] as String,
         email: map['email'] as String,
         isActive: map['is_active'] as bool? ?? true,
+        isAdmin: map['is_admin'] as bool? ?? false,
         createdAt: map['created_at'] == null
             ? DateTime.now()
             : DateTime.parse(map['created_at'] as String),

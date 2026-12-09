@@ -127,6 +127,9 @@ class OrdersService {
       address: address.trim(),
       status: OrderStatus.pending,
       totalYer: cart.total,
+      // (المرحلة 8) الطلب في دكان الزبون فقط؛ وقاعدة البيانات
+      // ترفضه أيضاً إن لم يكن الزبون موافقاً عليه في ذلك الدكان.
+      shopId: customer.shopId,
     );
     await _store.orders.put(order.id, order.toMap());
     await _sync.recordAndTry(Boxes.orders, order.id, 'upsert');

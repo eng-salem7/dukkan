@@ -8,10 +8,13 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import '../../core/auth_service.dart';
 import '../../core/customer_auth.dart';
 import '../../core/models.dart';
+import '../../core/shop_context.dart';
+import '../../core/supabase_config.dart';
 import '../../core/theme.dart';
 import '../../core/users.dart';
 import '../customer/customer_home_screen.dart';
 import 'login_screen.dart';
+import 'shop_code_screen.dart';
 
 /// يغلّف شاشات مكتبة Flutter الأصلية بما تحتاجه من توطين وTheme و
 /// ScaffoldMessenger واتجاه نص، لأن MaterialApp الأعلى من material_ui
@@ -73,10 +76,23 @@ class FlutterMaterialScope extends StatelessWidget {
   }
 }
 
-class AuthGate extends StatelessWidget {
+class AuthGate extends StatefulWidget {
   const AuthGate({super.key, required this.child});
 
   final Widget child;
+
+  @override
+  State<AuthGate> createState() => _AuthGateState();
+}
+
+class _AuthGateState extends State<AuthGate> {
+  @override
+  void initState() {
+    super.initState();
+    // يحمّل رمز الدكان المحفوظ (إن وجد) فيُشعِر notifier به،
+    // فلا تومض شاشة الرمز لمن أدخل رمزه من قبل.
+    ShopContext.instance.shopCode;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -84,14 +100,36 @@ class AuthGate extends StatelessWidget {
       valueListenable: AuthService.instance.currentUser,
       builder: (context, user, _) {
         // المالك أولاً (جلسته مقدمة على جلسة الزبون إن وجدتا معاً).
-        if (user != null) return child;
+        if (user != null) return widget.child;
         return ValueListenableBuilder<Customer?>(
           valueListenable: CustomerAuthService.instance.currentCustomer,
           builder: (context, customer, _) {
             if (customer != null) {
               return const FlutterMaterialScope(child: CustomerHomeScreen());
             }
-            return const FlutterMaterialScope(child: LoginScreen());
+            return ValueListenableBuilder<String?>(
+              valueListenable: ShopContext.instance.shopCodeNotifier,
+              builder: (context, shopCode, _) {
+                return ValueListenableBuilder<bool>(
+                  valueListenable:
+                      ShopContext.instance.ownerModeNotifier,
+                  builder: (context, ownerMode, _) {
+                    // (المرحلة 8) الزبون يدخل رمز دكانه أولاً قبل
+                    // التسجيل والتصفح — في وضع Supabase فقط
+                    // (الوضع المحلي دكان واحد بلا رمز)؛ وصاحب
+                    // الدكان يتخطاها بزر «دخول المالك».
+                    if (SupabaseConfig.isConfigured &&
+                        shopCode == null &&
+                        !ownerMode) {
+                      return const FlutterMaterialScope(
+                        child: ShopCodeScreen(),
+                      );
+                    }
+                    return const FlutterMaterialScope(child: LoginScreen());
+                  },
+                );
+              },
+            );
           },
         );
       },

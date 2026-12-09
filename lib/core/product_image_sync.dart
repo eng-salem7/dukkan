@@ -48,6 +48,63 @@ typedef StorageUploadFn = Future<void> Function({
   required File file,
 });
 
+/// دالة سرد ملفات Storage — تُحقن في الاختبارات بمحاكاة
+/// بدل الاتصال الحي. تعيد مدخلات مسار (ملفات ومجلدات)
+/// بأسمائها فقط (بلا مسار كامل)؛ والمسار '' هو جذر الحاوية.
+typedef StorageListFn = Future<List<StorageEntry>> Function({
+  required String bucket,
+  required String path,
+});
+
+/// مدخل واحد من سرد Storage: ملف أو مجلد باسمه.
+class StorageEntry {
+  const StorageEntry({required this.name, required this.isFolder});
+  final String name;
+  final bool isFolder;
+}
+
+/// دالة حذف ملفات من Storage — تُحقن في الاختبارات بمحاكاة.
+/// تعيد المسارات المحذوفة فعلاً (بصيغتها الكاملة داخل الحاوية).
+typedef StorageDeleteFn = Future<List<String>> Function({
+  required String bucket,
+  required List<String> paths,
+});
+
+/// نتيجة تنظيف صور غير مستخدمة: عدد ما فُحص وحُذف،
+/// أو رسالة خطأ عربية عند الفشل (عندها لم يُحذف شيء مؤكد).
+class ImageCleanupResult {
+  const ImageCleanupResult({
+    this.deleted = const [],
+    this.scanned = 0,
+    this.error,
+  });
+  final List<String> deleted;
+  final int scanned;
+  final String? error;
+  bool get isOk => error == null;
+  int get deletedCount => deleted.length;
+}
+
+/// يستخرج مسار ملف داخل حاوية صور المنتجات من رابط عام،
+/// أو null إن لم يكن الرابط من هذه الحاوية (مسار محلي مثلاً).
+String? storagePathFromImageUrl(String imagePath) {
+  const marker = '/$productImagesBucket/';
+  final index = imagePath.indexOf(marker);
+  if (index < 0) return null;
+  final path = imagePath.substring(index + marker.length);
+  return path.isEmpty ? null : path;
+}
+
+/// هل المسار بصيغة ملف صورة منتج (<معرّف-منتج>/<ملف product_...> )؟
+/// أي مسار بصيغة أخرى (ملف في الجذر، أو مجلد غير متوقع) لا
+/// يُحذف أبداً في التنظيف، ولو كان غير مستخدم.
+bool isProductImageStoragePath(String path) {
+  final parts = path.split('/');
+  return parts.length == 2 &&
+      parts[0].isNotEmpty &&
+      parts[1].startsWith('product_');
+}
+
 /// يرفع صور المنتجات إلى Storage ويتتبّع الرفوع المعلّقة.
 class ProductImageSync {
   ProductImageSync({
@@ -178,5 +235,123 @@ class ProductImageSync {
       done++;
     }
     return done;
+  }
+
+  // -- تنظيف صور Storage اليتيمة (المرحلة 9) -------------------------
+  // ملف يتيم: ملف في الحاوية بصيغة صورة منتج لا يرتبط بأي
+  // منتج حالي (منتج حُذف، أو أُزيلت صورته). التنظيف آمن
+  // بالتصميم:
+  // 1. يسرد الحاوية كاملة أولاً؛ وأي فشل في السرد يوقف
+  //    التنظيف بلا حذف (لا حذف دون مقارنة كاملة).
+  // 2. يقارن بروابط صور المنتجات في الصندوق المحلي؛ وصورة
+  //    منتج موجود لا تُحذف أبداً.
+  // 3. لا يحذف إلا مسارات بصيغة صورة منتج؛ وأي مسار بصيغة
+  //    أخرى يُترك ولو كان غير مستخدم.
+  // 4. فشل الحذف نفسه لا يحذف شيئاً مؤكداً.
+  // تنبيه: المقارنة بصندوق المنتجات المحلي، فتُسحب أحدث
+  // نسخة من الكتالوج قبل التنظيف (شاشة المنتجات تفعل ذلك)؛
+  // وإلا عُدّت صورة منتج غير مسحوب بعد يتيمة خطأً.
+  // ولا تُحذف صور منتجات بلا رابط بعيد (مسار محلي لم يُرفع
+  // بعد): فهي ليست في الحاوية أصلاً.
+
+  /// يسرد كل ملفات الحاوية (مسارات كاملة) عبر [listFn]
+  /// (أو العميل الفعلي): ملفات الجذر، ثم ملفات كل مجلد.
+  Future<List<String>> _listAllStoredPaths(StorageListFn list) async {
+    final paths = <String>[];
+    final root = await list(bucket: productImagesBucket, path: '');
+    for (final entry in root) {
+      if (entry.isFolder) {
+        final files =
+            await list(bucket: productImagesBucket, path: entry.name);
+        for (final file in files) {
+          if (!file.isFolder) paths.add('${entry.name}/${file.name}');
+        }
+      } else {
+        paths.add(entry.name);
+      }
+    }
+    return paths;
+  }
+
+  /// السرد الفعلي من Storage: مجلد = مدخل بلا معرّف.
+  Future<List<StorageEntry>> _defaultList({
+    required String bucket,
+    required String path,
+  }) async {
+    final client = _supabase;
+    if (client == null) throw StateError('Supabase غير مهيأ');
+    final objects = await client.storage.from(bucket).list(path: path);
+    return objects
+        .map(
+          (object) => StorageEntry(
+            name: object.name,
+            isFolder: object.id == null,
+          ),
+        )
+        .toList();
+  }
+
+  /// الحذف الفعلي من Storage؛ يعيد المسارات المحذوفة.
+  Future<List<String>> _defaultDelete({
+    required String bucket,
+    required List<String> paths,
+  }) async {
+    final client = _supabase;
+    if (client == null) throw StateError('Supabase غير مهيأ');
+    final removed = await client.storage.from(bucket).remove(paths);
+    final names = removed.map((object) => object.name).toList();
+    return names.isEmpty ? paths : names;
+  }
+
+  /// ينظّف صور الحاوية اليتيمة ويعيد النتيجة (عدد المحذوفات
+  /// أو رسالة خطأ). لا يرمي خطأً أبداً — الفشل يُعاد في
+  /// النتيجة، ولا يُحذف شيء عند أي فشل قبل اكتمال المقارنة.
+  Future<ImageCleanupResult> cleanupOrphanedImages({
+    StorageListFn? listFn,
+    StorageDeleteFn? deleteFn,
+  }) async {
+    if (_supabase == null) {
+      return const ImageCleanupResult(
+        error: 'Supabase غير مهيأ — اربط التطبيق أولاً',
+      );
+    }
+    late final List<String> storedPaths;
+    try {
+      storedPaths = await _listAllStoredPaths(listFn ?? _defaultList);
+    } catch (_) {
+      return const ImageCleanupResult(
+        error:
+            'تعذّرت قراءة ملفات الحاوية — لم يُحذف شيء. تحقّق من الاتصال ثم أعد المحاولة',
+      );
+    }
+    final used = <String>{};
+    for (final raw in _store.readAll(Boxes.products)) {
+      final product = Product.fromMap(Map<String, dynamic>.from(raw as Map));
+      final path = storagePathFromImageUrl(product.imagePath);
+      if (path != null) used.add(path);
+    }
+    final orphans = storedPaths
+        .where(
+          (path) => isProductImageStoragePath(path) && !used.contains(path),
+        )
+        .toList();
+    if (orphans.isEmpty) {
+      return ImageCleanupResult(scanned: storedPaths.length);
+    }
+    try {
+      final deleted = await (deleteFn ?? _defaultDelete)(
+        bucket: productImagesBucket,
+        paths: orphans,
+      );
+      return ImageCleanupResult(
+        deleted: deleted,
+        scanned: storedPaths.length,
+      );
+    } catch (_) {
+      return ImageCleanupResult(
+        scanned: storedPaths.length,
+        error: 'تعذّر حذف الصور غير المستخدمة — لم يُحذف شيء مؤكد. أعد المحاولة',
+      );
+    }
   }
 }
